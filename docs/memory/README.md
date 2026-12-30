@@ -230,7 +230,7 @@ searched. Sending some layers to the server and others to the local service is #
 ## Versions
 
 `xodlabs-cortex-memory` and `xodlabs-cortex-core` each carry their own semver version, separate from
-the Cortex release. The component requires `xodlabs-cortex-core>=0.1,<0.2`.
+the Cortex release. The component requires `xodlabs-cortex-core>=0.2,<0.3`.
 
-The image is tagged `<component>-core<core>`, for example `0.2.0-core0.1.2`. The tag `0.2` is
+The image is tagged `<component>-core<core>`, for example `0.2.0-core0.2.0`. The tag `0.2` is
 the highest version of its line: name the whole tag to stay on one.
