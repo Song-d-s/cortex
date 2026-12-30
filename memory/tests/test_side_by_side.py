@@ -1,0 +1,418 @@
+"""Several models side by side (ADR-016 §9, 2026-12-29, phase 3): each in a process of its own, with a store
+of its own, loaded when a call names it and let go once unused; and an index of 1.11, moved with nothing
+embedded again."""
+
+import json
+import os
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import unittest
+from http.server import HTTPServer
+from pathlib import Path
+from unittest import mock
+
+from support import alive, command, environ, requires_service, stop, wait_until, write
+from test_background import RULES, guide
+from test_change_of_model import FIRST, SECOND, Listening
+
+from cortex_core.vectors import Filter, Match
+from cortex_memory import engine as engine_module, folders
+from cortex_memory.embedders import EmbedderError
+from cortex_memory.engine import Engine, Refused
+from cortex_memory.folders import ABOUT, OLD, Folders
+from cortex_memory.indexer import Indexer
+from cortex_memory.settings import ModelSettings, SettingsError, load, model_of, source_models
+from cortex_memory.sources import Source, Tree
+from cortex_memory.testing import HashEmbedder, HashSparseEncoder
+from cortex_memory.worker import Worker, build
+
+SMALL, LARGE = {"embedder": "testing", "window": 64}, {"embedder": "testing", "window": 128}
+
+
+class FolderCase(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.base = Path(folder.name)
+
+
+class WorkerTest(unittest.TestCase):
+    def worker(self, window=64, **extra) -> Worker:
+        with mock.patch.dict(os.environ, extra):
+            worker = Worker(ModelSettings("testing", "", window), "bm25-fr", "")
+        self.addCleanup(worker.close)
+        return worker
+
+    def test_it_answers_as_the_model_does_in_this_process(self):
+        worker, (embedder, sparse) = self.worker(), build(ModelSettings("testing", "", 64), "bm25-fr", "")
+        texts = ["Two people review a change.", "une équipe — ✓", ""]       # english-check:ignore — a text of another language
+        self.assertEqual((worker.model_id, worker.dimension), (embedder.model_id, embedder.dimension))
+        self.assertEqual(worker.embed_documents(texts), embedder.embed_documents(texts))
+        self.assertEqual(worker.embed_query(texts[0]), embedder.embed_query(texts[0]))
+        self.assertEqual(worker.sparse.encode_documents(texts), sparse.encode_documents(texts))
+        self.assertEqual(worker.sparse.encode_query(texts[0]), sparse.encode_query(texts[0]))
+        section = (("Guide", "Part"), "word " * 200)
+        self.assertEqual(worker.cut(*section), Indexer(mock.Mock(capabilities=()), embedder).cut(*section))
+        self.assertGreater(worker.resident(), 1_000_000)
+
+    def test_a_question_is_embedded_while_a_batch_is(self):
+        worker = self.worker(CORTEX_MEMORY_TESTING_DELAY="2")
+        batch = threading.Thread(target=worker.embed_documents, args=(["a"],))
+        batch.start()
+        began = time.monotonic()
+        worker.embed_query("b")
+        self.assertLess(time.monotonic() - began, 1)
+        self.assertTrue(batch.is_alive())
+        batch.join()
+
+    def test_one_that_does_not_load_says_why_and_leaves_no_process(self):
+        with self.assertRaisesRegex(EmbedderError, "nowhere is not one of the local models"):
+            Worker(ModelSettings("local", "nowhere", 0), "off", "")
+
+    def test_its_process_shows_no_key_and_no_token(self):
+        given = ModelSettings("openai-compatible", "m", 512, "http://127.0.0.1:9", key="sk-SECRET")
+        started = []
+        with mock.patch.dict(os.environ, {"CORTEX_MEMORY_TOKEN": "token-SECRET", "CORTEX_MEMORY_INDEX_TOKEN_FILE": "SECRET"}), \
+                mock.patch.object(subprocess, "Popen", side_effect=lambda *a, **k: started.append((a, k)) or real(*a, **k)) as _, \
+                self.assertRaises(EmbedderError) as failed:
+            Worker(given, "off", "")
+        ((arguments, options),) = started
+        self.assertNotIn("SECRET", f"{arguments} {options['env']}")
+        self.assertNotIn("SECRET", f"{failed.exception} {given!r}")
+
+    @unittest.skipIf(os.name == "nt", "Windows has no such signal")
+    def test_it_ends_with_the_service_even_killed(self):
+        script = ("import time\nfrom cortex_memory.settings import ModelSettings\nfrom cortex_memory.worker import Worker\n"
+                  "print(Worker(ModelSettings('testing', '', 64), 'off', '')._process.pid, flush=True)\ntime.sleep(60)")
+        service = subprocess.Popen([sys.executable, "-c", script], env=environ(Path(tempfile.gettempdir())),
+                                   stdout=subprocess.PIPE, text=True)
+        self.addCleanup(service.stdout.close)
+        worker = int(service.stdout.readline())
+        self.assertTrue(alive(worker))
+        service.send_signal(signal.SIGKILL)
+        service.wait()
+        wait_until(lambda: not alive(worker) or ended(worker), timeout=10)
+
+
+real = subprocess.Popen
+
+
+def ended(pid: int) -> bool:
+    """A child whose parent is gone, that nothing waits for in a container."""
+    try:
+        return Path(f"/proc/{pid}/stat").read_text(encoding="ascii").split(")")[1].split()[0] == "Z"
+    except OSError:
+        return True
+
+
+@requires_service
+class FoldersTest(FolderCase):
+    def filled(self, store, window: int, files: dict, name="one") -> Indexer:
+        indexer = Indexer(store, HashEmbedder(window=window), HashSparseEncoder())
+        indexer.index(Source(name, "local", "", ""), Tree(files, lambda path, *_: files[path].encode()))
+        return indexer
+
+    def points(self, store, collection):
+        """Each point whole; a direction is written again, so to a rounding."""
+        return {p.id: ([round(x, 6) + 0.0 for x in p.dense], p.sparse, p.payload) for p in store.read(collection)}
+
+    def test_a_closed_store_says_what_it_holds_and_opens_when_it_is_called(self):
+        store = Folders(self.base)
+        self.addCleanup(store.close)
+        first, second = self.filled(store, 64, RULES), self.filled(store, 128, guide(3))
+        store.rest(60)
+        self.assertEqual(len([f for f in store._folders.values() if f.store]), 2, "used a moment ago")
+        store.rest(0)
+        with mock.patch("cortex_memory.qdrant_store.QdrantVectorStore", side_effect=AssertionError("opened")):
+            self.assertEqual([(info.model_id, info.points) for info in store.collections()], [(FIRST, 3), (SECOND, 2)])
+        self.assertEqual(store.count(first.collection, Filter((Match("class", "docs"),))), 2)
+        self.assertEqual([bool(f.store) for f in store._folders.values()], [True, False], "that one alone")
+        killed = Folders(self.base)                             # what a service that was killed leaves
+        store._folders[first.collection].store.close()
+        store._folders.clear()
+        self.addCleanup(killed.close)
+        self.assertEqual({info.name: info.points for info in killed.collections()}, {first.collection: 2, second.collection: 3})
+        killed.drop_collection(first.collection)
+        self.assertEqual([info.name for info in killed.collections()], [second.collection])
+
+    def old(self):
+        """1.11's one folder, with two collections."""
+        from cortex_memory.qdrant_store import QdrantVectorStore
+        store = QdrantVectorStore(path=str(self.base / OLD))
+        found = {}
+        for window, files in ((64, RULES), (128, guide(5))):
+            collection = self.filled(store, window, files).collection
+            found[collection] = self.points(store, collection)
+        store.close()
+        return found
+
+    def test_an_index_of_1_11_is_copied_whole_each_model_in_its_folder(self):
+        before = self.old()
+        store = Folders(self.base)
+        self.addCleanup(store.close)
+        store.prepare()
+        self.assertFalse((self.base / OLD).exists())
+        self.assertEqual({name: self.points(store, name) for name in before}, before)
+        store.prepare()
+        self.assertEqual(len(store.collections()), 2, "done once")
+
+    def test_a_copy_cut_short_loses_nothing(self):
+        before = self.old()
+        saved = self.base.with_name(self.base.name + "-saved")
+        shutil.copytree(self.base, saved)
+        self.addCleanup(shutil.rmtree, saved)
+        from cortex_memory.qdrant_store import QdrantVectorStore
+        steps = [(QdrantVectorStore, "upsert"), (QdrantVectorStore, "ensure_collection"), (os, "replace"), (shutil, "rmtree")]
+        cuts = 0
+        for target, name in steps:
+            for nth in range(1, 9):
+                shutil.rmtree(self.base)
+                shutil.copytree(saved, self.base)
+                kept, calls = getattr(target, name), []
+
+                def cut(*args, **kwargs):
+                    calls.append(args)
+                    if len(calls) == nth:
+                        raise KeyboardInterrupt
+                    return kept(*args, **kwargs)
+                store = Folders(self.base)
+                with self.subTest(step=name, nth=nth):
+                    try:
+                        with mock.patch.object(target, name, cut), mock.patch.object(folders, "BATCH", 2):
+                            store.prepare()
+                    except KeyboardInterrupt:
+                        cuts += 1
+                    store.close()
+                    again = Folders(self.base)
+                    again.prepare()
+                    self.assertEqual({at: self.points(again, at) for at in before}, before)
+                    self.assertEqual(sorted(p.name for p in self.base.iterdir()), sorted(again.path(at).name for at in before))
+                    again.close()
+                if len(calls) < nth:
+                    break
+        self.assertGreater(cuts, 8)
+
+
+@requires_service
+class EngineTest(FolderCase):
+    """The engine as the service runs it: a store a model, and each model in its process."""
+
+    def engine(self, server=False, **extra) -> Engine:
+        engine = Engine(load({"CORTEX_MEMORY_HOME": str(self.base / "home"), "CORTEX_MEMORY_TESTING": "1",
+                              "CORTEX_MEMORY_EMBEDDER": "testing", **extra}), server=server)
+        engine.open()
+        self.addCleanup(engine.close)
+        self.addCleanup(lambda: wait_until(lambda: not engine.working))
+        return engine
+
+    def source(self, name, files):
+        write(self.base / name, files)
+        return {"id": name, "kind": "local", "root": str(self.base / name), "ref": f"local:{name}"}
+
+    def found(self, engine, source, model, query="a merge is a release"):
+        answer = engine.search(query, [source], limit=50, model=model)
+        self.assertEqual(answer["indexing"], [])
+        return {hit["model"] for hit in answer["hits"]}, [hit["text"] for hit in answer["hits"]]
+
+    def test_an_index_of_1_11_is_served_with_nothing_embedded_again(self):
+        from cortex_memory.qdrant_store import QdrantVectorStore
+        rules = self.source("rules", RULES)
+        old = QdrantVectorStore(path=str(self.base / "home/index" / OLD))
+        given = Source("rules", "local", "", rules["ref"])
+        Indexer(old, HashEmbedder(), HashSparseEncoder()).index(given, Tree(RULES, lambda path, *_: RULES[path].encode()))
+        old.close()
+        engine = self.engine()
+        with mock.patch.object(Worker, "embed_documents", side_effect=AssertionError("embedded again")):
+            models, texts = self.found(engine, rules, None)
+        self.assertEqual((models, len(texts)), ({FIRST}, 2))
+        self.assertFalse((self.base / "home/index" / OLD).exists())
+
+    def test_a_model_loads_when_a_call_names_it_and_leaves_once_unused_with_its_store(self):
+        rules, engine = self.source("rules", RULES), self.engine()
+        self.assertEqual(engine.status()["model_state"], "not in memory")
+        self.assertEqual(engine.status(model=SMALL)["models"], [], "a status loads nothing")
+        for model, name in ((SMALL, SECOND), (LARGE, FIRST), (None, FIRST), (SMALL, SECOND)):
+            self.assertEqual(self.found(engine, rules, model)[0], {name})
+        rows = engine.status()["models"]
+        self.assertEqual({(row["model"], row["state"]) for row in rows}, {(FIRST, "ready"), (SECOND, "ready")})
+        self.assertTrue(all(row["resident"] > 1_000_000 for row in rows))
+        processes = [model._indexer.embedder._process for model in engine.models.values()]
+        engine.rest(60)
+        self.assertEqual(len(engine.status()["models"]), 2, "used a moment ago")
+        with engine.default.using():
+            engine.rest(0)
+            self.assertEqual([row["model"] for row in engine.status()["models"]], [FIRST], "one in use stays")
+        engine.rest(0)
+        self.assertEqual((engine.status()["models"], list(engine.models)), ([], [engine.default.wanted]))
+        self.assertTrue(all(process.poll() is not None for process in processes))
+        engine.rest(0)
+        self.assertEqual([folder.store for folder in engine.store._folders.values()], [None, None])
+        self.assertEqual(self.found(engine, rules, SMALL)[0], {SECOND}, "and loads again")
+
+    def test_a_model_whose_process_died_starts_again(self):
+        rules, engine = self.source("rules", RULES), self.engine()
+        self.found(engine, rules, None)
+        engine.default._indexer.embedder._process.kill()
+        engine.default._indexer.embedder._process.wait()
+        self.assertEqual(self.found(engine, rules, None)[0], {FIRST})
+        worker = engine.default._indexer.embedder
+        with mock.patch.dict(os.environ, {"CORTEX_MEMORY_TESTING_DELAY": "20"}):
+            slow = engine._entry(ModelSettings("testing", "", 32))
+            with engine.ready(slow) as indexer:
+                threading.Timer(0.5, indexer.embedder._process.kill).start()
+                with self.assertRaisesRegex(EmbedderError, "process ended"):
+                    indexer.embedder.embed_documents(["a batch it dies in"])
+        self.assertTrue(worker.alive, "the other is none the worse")
+
+    def test_one_that_failed_is_tried_again(self):
+        rules, engine = self.source("rules", RULES), self.engine()
+        with mock.patch.object(engine_module, "build_embedder", side_effect=EmbedderError("no network")), \
+                self.assertRaisesRegex(EmbedderError, "no network"):
+            self.found(engine, rules, None)
+        with mock.patch("cortex_memory.models.RETRY", 0.0):
+            engine.default._again = 0.0
+            self.assertEqual(self.found(engine, rules, None)[0], {FIRST})
+
+    def test_two_models_read_one_source_side_by_side(self):
+        engine, slow = self.engine(), self.source("slow", guide(30))
+        tasks = [engine.index_local(str(self.base), [slow], model=model) for model in (SMALL, LARGE)]
+        wait_until(lambda: all(task.state != "running" for task in tasks))
+        self.assertEqual([(task.state, task.error, task.reports[0]["added"]) for task in tasks], [("done", "", 30)] * 2)
+        self.assertEqual({info.points for info in engine.store.collections()}, {30})
+
+    def test_drop_stale_keeps_what_another_project_searches(self):
+        engine, one, two = self.engine(), self.source("one", RULES), self.source("two", RULES)
+        self.found(engine, one, LARGE)
+        self.found(engine, two, SMALL)
+        other = {"embedder": "testing", "window": 32}
+        self.found(engine, one, other)
+        self.found(engine, one, LARGE)                        # it reads nothing: less than 30 seconds after
+        self.assertEqual(engine.drop_stale(model=LARGE), {"checkouts": [], "sources": [], "collections": []})
+        engine.refreshed = {}
+        self.found(engine, one, LARGE)
+        self.assertEqual(engine.drop_stale(model=LARGE)["collections"], ["cortex_documents__test_hashed_trigrams_64_w32"])
+        self.assertEqual(self.found(engine, two, SMALL)[0], {SECOND})
+        shutil.rmtree(self.base / "two")
+        self.assertEqual(engine.drop_stale(model=LARGE)["collections"], ["cortex_documents__test_hashed_trigrams_64_w64"])
+        self.assertEqual([info.model_id for info in engine.store.collections()], [FIRST])
+
+    def test_a_model_that_a_call_misnames_is_refused_without_its_key(self):
+        rules, engine = self.source("rules", RULES), self.engine()
+        external = {"embedder": "openai-compatible", "url": "https://e.example.test", "model": "m", "key": "sk-SECRET"}
+        for wrong in ("SECRET", {"embedder": "other"}, {"window": "64"}, {"window": -1}, {"window": True}, {"other": "SECRET"},
+                      {**external, "url": ""}, {**external, "url": "https://u:SECRET@e"}, {**external, "key": "sk-SECRET\nx"},
+                      {**external, "timeout": -1}, {**external, "key": ["SECRET"]}):
+            with self.subTest(wrong=wrong), self.assertRaises(Refused) as refused:
+                engine.search("x", [rules], model=wrong)
+            self.assertNotIn("SECRET", str(refused.exception))
+
+    def test_a_server_s_file_gives_a_source_its_model(self):
+        write(self.base, {"models.toml": '[[model]]\nsources = ["b"]\nembedder = "testing"\nwindow = 64\n'})
+        engine = self.engine(server=True, CORTEX_MEMORY_SOURCE_MODELS=str(self.base / "models.toml"))
+        for name in "abc":
+            text = f"The text of {name} is short."
+            body = {"source": {"id": name, "kind": "git", "ref": "main"}, "commit": "c1", "sections": [
+                {"path": "docs/a.md", "heading": ["A"], "occurrence": 0, "cls": "docs", "hash": name, "text": text}]}
+            task = engine.push(body)
+            wait_until(lambda: task.state != "running")
+            self.assertEqual(task.state, "done", task.error)
+        hits = engine.search("the text", [{"id": name} for name in "abc"])["hits"]
+        self.assertEqual({hit["source"]: hit["model"] for hit in hits}, {"a": FIRST, "b": SECOND, "c": FIRST})
+        self.assertEqual({hit["source"] for hit in hits[:2]} & {"b"}, {"b"}, "merged by rank")
+        self.assertEqual([row["path"] for row in engine.sections("b")["sections"]], ["docs/a.md"])
+        data = engine.status()
+        self.assertEqual({row["id"]: (row["model"], row["docs"]) for row in data["sources"]},
+                         {"a": (FIRST, 1), "b": (SECOND, 1), "c": (FIRST, 1)})
+        self.assertEqual((data["warnings"], [row["current"] for row in data["collections"]]), ([], [True, True]))
+        with self.assertRaisesRegex(Refused, "a call names none"):
+            engine.search("x", [{"id": "a"}], model=SMALL)
+        broken = engine._entry(engine.source_models["b"])
+        broken.rest(0.0)
+        with mock.patch.object(engine_module, "build_embedder", side_effect=EmbedderError("no network")):
+            answer = engine.search("the text", [{"id": name} for name in "abc"])
+            self.assertEqual({hit["source"] for hit in answer["hits"]}, {"a", "c"}, "it holds back no other")
+            self.assertIn("no network", answer["indexing"][0]["error"])
+            with self.assertRaisesRegex(EmbedderError, "no network"):
+                engine.search("the text", [{"id": "b"}])
+
+
+class SettingsTest(FolderCase):
+    def test_a_key_is_read_from_its_variable_or_from_its_file(self):
+        external = {"CORTEX_MEMORY_EMBEDDER": "openai-compatible", "CORTEX_MEMORY_EMBEDDER_URL": "https://e",
+                    "CORTEX_MEMORY_EMBEDDER_MODEL": "m"}
+        path = self.base / "key"
+        path.write_text("sk-file\n", encoding="utf-8")
+        given = load({**external, "CORTEX_MEMORY_EMBEDDER_KEY_FILE": str(path)})
+        self.assertEqual(model_of(given).key, "sk-file")
+        by_name = load({**external, "CORTEX_MEMORY_EMBEDDER_KEY_ENV": "K"})
+        self.assertEqual(model_of(by_name, {"K": "sk-variable"}).key, "sk-variable")
+        with self.assertRaisesRegex(SettingsError, r"\$K, which is not set"):
+            model_of(by_name, {})
+        with self.assertRaisesRegex(SettingsError, "keep one"):
+            load({"CORTEX_MEMORY_EMBEDDER_KEY_FILE": str(path), "CORTEX_MEMORY_EMBEDDER_KEY_ENV": "K"})
+        path.write_text("sk-SECRET\nsk-SECRET\n", encoding="utf-8")
+        with self.assertRaises(SettingsError) as refused:
+            model_of(given)
+        self.assertNotIn("SECRET", str(refused.exception))
+
+    def test_a_server_s_file_of_models(self):
+        def read(text, environ={}):                                                    # noqa: B006
+            write(self.base, {"models.toml": text})
+            return source_models(load({"CORTEX_MEMORY_SOURCE_MODELS": str(self.base / "models.toml")}), environ)
+        external = '[[model]]\nsources = ["a", "b"]\nembedder = "openai-compatible"\nurl = "https://e"\nmodel = "m"\n'
+        found = read(external + 'key_env = "K"\n[[model]]\nsources = ["c"]\nmodel = "hotchpotch/bekko-embedding-v1-a8m"\n', {"K": "sk"})
+        self.assertEqual([(name, model.model, model.window, model.key) for name, model in found.items()],
+                         [("a", "m", 512, "sk"), ("b", "m", 512, "sk"), ("c", "hotchpotch/bekko-embedding-v1-a8m", 512, "")])
+        write(self.base, {"key": "sk-file"})
+        self.assertEqual(read(external + f"key_file = '{self.base / 'key'}'\n")["a"].key, "sk-file")
+        for wrong, why in (("[[model]\n", "no TOML"), ("[model]\n", r"\[\[model\]\] table"), ("[[model]]\nmodel = 'x'\n", "`sources`"),
+                           (external + 'key = "sk-SECRET"\n', "is not written here"), (external + 'key_env = "K"\n', "not set"),
+                           (external + 'key_env = "K"\nkey_file = "x"\n', "not both"), (external + external, "has a model already"),
+                           (external + 'other = "x"\n', "not 'other'")):
+            with self.subTest(wrong=wrong), self.assertRaisesRegex(SettingsError, why) as refused:
+                read(wrong)
+            self.assertNotIn("SECRET", str(refused.exception))
+
+
+@requires_service
+class KeyTest(FolderCase):
+    """A key that a call gives reaches the endpoint, and is in no file, no log and no answer."""
+
+    def test_it_is_written_nowhere(self):
+        endpoint = HTTPServer(("127.0.0.1", 0), Listening)
+        endpoint.received, endpoint.keys = [], []
+        threading.Thread(target=endpoint.serve_forever, daemon=True).start()
+        self.addCleanup(endpoint.server_close)
+        self.addCleanup(endpoint.shutdown)
+        home, project = self.base / "home", self.base / "project"
+        write(project, {"docs/guide.md": "# Guide\n\nThe service answers by meaning.\n"})
+        plain = environ(home, CORTEX_MEMORY_SPARSE="off", CORTEX_MEMORY_TRACE="1", CORTEX_MEMORY_LOG="debug")
+        given = dict(plain, CORTEX_MEMORY_EMBEDDER="openai-compatible", CORTEX_MEMORY_EMBEDDER_MODEL="m",
+                     CORTEX_MEMORY_EMBEDDER_URL=f"http://127.0.0.1:{endpoint.server_port}/v1", CORTEX_MEMORY_EMBEDDER_KEY_ENV="OURS",
+                     OURS="sk-SECRET")
+
+        def run(env, *args):
+            done = subprocess.run(command(*args), cwd=project, env=env, capture_output=True, text=True, timeout=120)
+            return done.returncode, done.stdout + done.stderr
+        said = [run(plain, "status")]                             # it starts the service, which never sees the variable
+        self.addCleanup(lambda: stop(json.loads((home / "service.json").read_text())["pid"]))
+        said += [run(given, "index"), run(given, "search", "service", "--json"), run(given, "status", "--json")]
+        self.assertEqual([code for code, _ in said], [0, 0, 0, 0], said)
+        self.assertEqual(set(endpoint.keys), {"Bearer sk-SECRET"})
+        self.assertEqual(len(json.loads(said[2][1])["hits"]), 1)
+        endpoint.refuses = True
+        said.append(run(given, "search", "another question"))
+        self.assertEqual(said[-1][0], 1)
+        self.assertNotIn("SECRET", "".join(text for _, text in said))
+        files = [path for path in home.rglob("*") if path.is_file()]
+        self.assertTrue(any(path.name == "service.log" for path in files) and any(path.name == ABOUT for path in files))
+        self.assertEqual([path for path in files if b"SECRET" in path.read_bytes()], [])
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -9,7 +9,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any, Dict, List
 
-from .client import ClientError, connect
+from .client import ClientError, connect, named
 from .engine import INDEXING
 from .settings import Settings
 
@@ -23,6 +23,7 @@ def run(settings: Settings, cwd: Path) -> int:
     from .push import narrow, resolve, wire
 
     _, items = resolve(cwd, settings.sources)
+    model = named(settings)
     held = [connect(settings)]               # joins the service, or starts it, now: not at the first call
 
     def request(path: str, body: Dict[str, Any], timeout: float) -> Any:
@@ -51,12 +52,13 @@ def run(settings: Settings, cwd: Path) -> int:
                              "cascade or docs. " + INDEXING)
     async def search(query: str, limit: int = 8, classes: List[str] = [], layers: List[str] = [],   # noqa: B006
                      services: List[str] = []) -> Dict[str, Any]:                                  # noqa: B006
-        body = {"query": query, "limit": limit, "classes": classes, "sources": sources(layers, services)}
+        body = {"query": query, "limit": limit, "classes": classes, "sources": sources(layers, services),
+                **model}
         return await ask("/v1/search", body, 600.0)
 
     @server.tool(description="The engine's version, model, and this project's sources with their points.")
     async def status() -> Dict[str, Any]:
-        return await ask("/v1/status", {"sources": sources()}, 60.0)
+        return await ask("/v1/status", {"sources": sources(), **model}, 60.0)
 
     server.run("stdio")
     return 0

@@ -21,7 +21,7 @@ from pathlib import Path
 from typing import List, Optional, Sequence
 
 from . import __version__
-from .client import ClientError, connect, stop
+from .client import ClientError, connect, named, stop
 from .engine import report_lines
 from .settings import SETTINGS, SettingsError, client_embedder_settings, load
 from .sources import SourceError
@@ -104,6 +104,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                       "embedder is the server's — run `cortex-memory status` to see its model", file=sys.stderr)
                 return 2
         return {"index": cmd_index, "search": cmd_search, "status": cmd_status}[args.command](settings, args)
+    except SettingsError as error:                      # of its model: a key that is not set, a file that is not there
+        print(f"cortex-memory: {error}", file=sys.stderr)
+        return 2
     except (ClientError, SourceError) as error:
         print(f"cortex-memory: {error}", file=sys.stderr)
         return 1
@@ -121,7 +124,7 @@ def cmd_index(settings, args) -> int:
         echo(f"{result['source']}: {result['points']} points removed")
         return 0
     if args.drop_stale:
-        result = client.request("POST", "/v1/drop-stale", {}, index=True)
+        result = client.request("POST", "/v1/drop-stale", named(settings), index=True)
         for kind in ("checkouts", "sources", "collections"):
             for item in result[kind]:
                 echo(f"dropped {kind[:-1]}: {item}")
@@ -147,7 +150,7 @@ def cmd_index(settings, args) -> int:
                 failed += 1
         return 1 if failed else 0
     task = client.request("POST", "/v1/index", {"project": str(root), "sources": [wire(i) for i in items],
-                                                "docs": settings.docs, "rebuild": args.rebuild})
+                                                "docs": settings.docs, "rebuild": args.rebuild, **named(settings)})
     echo(f"indexing {len(items)} sources of {root}")
     task = client.wait(task)
     for row in task["reports"]:
@@ -172,7 +175,7 @@ def cmd_search(settings, args) -> int:
         print("cortex-memory: no source of the project matches that layer or service", file=sys.stderr)
         return 1
     result = client.request("POST", "/v1/search", {"query": args.query, "sources": sources, "limit": args.limit,
-                                                   "classes": args.classes}, timeout=600.0)
+                                                   "classes": args.classes, **named(settings)}, timeout=600.0)
     if args.json:
         print(json.dumps(result, indent=2, ensure_ascii=False))
         return 0
@@ -217,7 +220,7 @@ def _size(size: Optional[int]) -> str:
 
 def cmd_status(settings, args) -> int:
     client = connect(settings)
-    data = client.request("POST", "/v1/status", {"sources": _sources(settings, args)})
+    data = client.request("POST", "/v1/status", {"sources": _sources(settings, args), **named(settings)})
     if args.json:
         print(json.dumps(data, indent=2, ensure_ascii=False))
         return 0
@@ -227,6 +230,9 @@ def cmd_status(settings, args) -> int:
     if service:
         echo(f"  service: process {service['pid']} at {client.base}, since {service['started']}; data in {service['home']}")
     echo(f"  on disk: index {_size(disk['index'])}, models {_size(disk['models'])}")
+    for m in data["models"]:
+        size = "" if m["resident"] is None else f", {_size(m['resident'])}"
+        echo(f"  model in memory: {m['model']} ({m['state']}{size}, unused for {m['unused']} s)")
     for c in data["collections"]:
         echo(f"  collection {c['name']}: {c['points']} points{' (current)' if c['current'] else ''}")
     for s in data["sources"]:
@@ -234,9 +240,9 @@ def cmd_status(settings, args) -> int:
         echo(f"  {s['id']} [{role or '—'}] {s['ref'] or 'spec'}: {s['cascade']} cascade, {s['docs']} docs"
              + (f", at {s['commit'][:12]}" if s.get("commit") else "")
              + (f", indexed {s['indexed_at']}" if s.get("indexed_at") else ", not indexed yet"))
-        if s.get("model") != data["model"] and s.get("indexed_at"):
+        if s["model"] != s["wanted"] and s.get("indexed_at"):
             echo(f"    not {'pushed' if data['mode'] == 'server' else 'read'} again since the change of model: "
-                 + (f"{s['model']} answers for it" if s.get("model") else "no model here answers for it"))
+                 + (f"{s['model']} answers for it" if s["model"] else "no model here answers for it"))
         if s.get("skipped", {}).get("count"):
             echo(f"    {s['skipped']['count']} layer files skipped: {s['skipped']['why']}")
     for line in reading_lines(data.get("indexing", [])):

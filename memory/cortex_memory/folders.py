@@ -1,0 +1,198 @@
+"""The embedded stores: one qdrant folder a collection (ADR-016 §9, 2026-12-29).
+
+qdrant loads every collection of a folder it opens. Each model's therefore has its own under ``index/``,
+opened when it is called, and closed once unused: a model at rest costs nothing. ``collection.json``,
+beside each, says what it holds while it is closed.
+
+``Folders`` is a ``VectorStore`` over them. One lock each: embedded qdrant is not made for threads, and a
+search in one collection does not wait for a write in another.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import shutil
+import threading
+import time
+from contextlib import contextmanager
+from itertools import islice
+from pathlib import Path
+from typing import Dict, Iterator, List, Optional
+
+from cortex_core.vectors import CollectionInfo, VectorStoreError
+
+ABOUT = "collection.json"
+OLD = "qdrant"                            # 1.11's one folder, for every collection
+BATCH = 256
+
+
+class Folder:
+    def __init__(self, path: Path):
+        self.path = path
+        self.lock = threading.RLock()
+        self.store = None
+        self.used = 0.0
+
+    def about(self) -> Optional[dict]:
+        try:
+            return json.loads((self.path / ABOUT).read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return None
+
+    def write(self, info: CollectionInfo, points: Optional[int]) -> None:
+        """``points`` is none while it is open: a service that was killed leaves it to be counted."""
+        about = {"name": info.name, "model_id": info.model_id, "dimension": info.dimension, "sparse": info.sparse,
+                 "points": points}
+        beside = self.path / f".{ABOUT}"
+        beside.write_text(json.dumps(about, indent=2), encoding="utf-8")
+        os.replace(beside, self.path / ABOUT)
+
+    def open(self):
+        from .qdrant_store import QdrantVectorStore
+        if self.store is None:
+            (self.path / "qdrant").mkdir(parents=True, exist_ok=True)
+            self.store = QdrantVectorStore(path=str(self.path / "qdrant"))
+        self.used = time.monotonic()
+        return self.store
+
+    def close(self) -> None:
+        with self.lock:
+            store, self.store = self.store, None
+            if store is not None:
+                try:
+                    for info in store.collections():
+                        self.write(info, info.points)
+                finally:
+                    store.close()
+
+
+class Folders:
+    capabilities = frozenset({"hybrid"})
+
+    def __init__(self, root: Path):
+        self.root = root
+        self._lock = threading.Lock()
+        self._folders: Dict[str, Folder] = {}
+
+    def path(self, collection: str) -> Path:
+        """Short, whatever an external model's address is: Windows stops at 260 characters."""
+        slug = collection.removeprefix("cortex_documents__")
+        return self.root / f"{slug[:40]}-{hashlib.sha256(collection.encode('utf-8')).hexdigest()[:8]}"
+
+    def _at(self, collection: str) -> Folder:
+        with self._lock:
+            return self._folders.setdefault(collection, Folder(self.path(collection)))
+
+    @contextmanager
+    def _held(self, collection: str) -> Iterator[Folder]:
+        folder = self._at(collection)
+        with folder.lock:
+            yield folder
+
+    def together(self, collection: str):
+        """Several calls on a collection, with none of another thread's between them."""
+        return self._at(collection).lock
+
+    # -- a VectorStore's -----------------------------------------------------------------------
+
+    def ensure_collection(self, name: str, *, model_id: str, dimension: int, sparse: bool) -> None:
+        with self._held(name) as folder:
+            folder.open().ensure_collection(name, model_id=model_id, dimension=dimension, sparse=sparse)
+            folder.write(CollectionInfo(name, model_id, dimension, sparse, 0), None)
+
+    def _call(self, method: str, collection: str, *args, **kwargs):
+        with self._held(collection) as folder:
+            if folder.store is None:
+                about = folder.about()
+                if about is None:
+                    raise VectorStoreError(f"no collection {collection!r}: create it with ensure_collection first")
+                folder.write(CollectionInfo(**about), None)
+            result = getattr(folder.open(), method)(collection, *args, **kwargs)
+            return list(result) if method in ("points", "read") else result      # read here: it may close after
+
+    def upsert(self, collection, points):
+        self._call("upsert", collection, points)
+
+    def search(self, collection, query, *, limit, where=None):
+        return self._call("search", collection, query, limit=limit, where=where)
+
+    def delete(self, collection, *, ids=(), where=None):
+        return self._call("delete", collection, ids=ids, where=where)
+
+    def count(self, collection, where=None):
+        return self._call("count", collection, where)
+
+    def points(self, collection, where=None):
+        return self._call("points", collection, where)
+
+    def read(self, collection, where=None):
+        return self._call("read", collection, where)
+
+    def collections(self) -> List[CollectionInfo]:
+        """What each folder holds; only one left open by a service that was killed is opened to count."""
+        found = []
+        for path in sorted(self.root.glob(f"*/{ABOUT}")):
+            about = Folder(path.parent).about()
+            if about is not None and self.path(about["name"]) == path.parent:
+                if about["points"] is None:
+                    about["points"] = self.count(about["name"])
+                found.append(CollectionInfo(**about))
+        return sorted(found, key=lambda info: info.name)
+
+    def drop_collection(self, name: str) -> None:
+        with self._held(name) as folder:
+            folder.close()
+            if folder.path.is_dir():
+                shutil.rmtree(folder.path)
+
+    # -- their life ----------------------------------------------------------------------------
+
+    def rest(self, unused: float) -> None:
+        """Close the stores that nothing called for ``unused`` seconds."""
+        for folder in list(self._folders.values()):
+            with folder.lock:
+                if folder.store is not None and time.monotonic() - folder.used >= unused:
+                    folder.close()
+
+    def close(self) -> None:
+        self.rest(0.0)
+
+    def prepare(self) -> None:
+        """Copy the collections of 1.11's one folder, each into its own, vectors included: nothing is
+        embedded. Each copy is written beside, then renamed: one cut short is started again. The old folder
+        goes once every copy is in place and opens."""
+        for left in self.root.glob(".*.copy"):
+            shutil.rmtree(left)
+        if not (self.root / OLD).is_dir():
+            return
+        from .qdrant_store import QdrantVectorStore
+        old = QdrantVectorStore(path=str(self.root / OLD))
+        try:
+            infos = old.collections()
+            for info in infos:
+                place = self._at(info.name)
+                if place.about() is None:
+                    self._copy(old, info, place.path)
+        finally:
+            old.close()
+        for info in infos:
+            self.count(info.name)
+        shutil.rmtree(self.root / OLD)
+
+    def _copy(self, old, info: CollectionInfo, place: Path) -> None:
+        beside = Folder(self.root / f".{place.name}.copy")
+        store = beside.open()
+        try:
+            store.ensure_collection(info.name, model_id=info.model_id, dimension=info.dimension, sparse=info.sparse)
+            points = iter(old.read(info.name))
+            while batch := list(islice(points, BATCH)):
+                store.upsert(info.name, batch)
+            if store.count(info.name) != info.points:
+                raise VectorStoreError(f"{info.name}: its copy does not hold its {info.points} points")
+        finally:
+            beside.close()
+        if place.is_dir():                                     # left by a creation cut short: it holds nothing
+            shutil.rmtree(place)
+        os.replace(beside.path, place)

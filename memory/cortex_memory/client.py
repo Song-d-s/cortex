@@ -23,13 +23,14 @@ import sys
 import time
 import urllib.error
 import urllib.request
+from dataclasses import asdict
 from pathlib import Path
 from typing import Any, Dict, Optional
 
 import cortex_core
 
 from .engine import API_VERSION
-from .settings import SECRETS, SETTINGS, Settings, model_settings
+from .settings import SECRETS, SETTINGS, Settings, model_of, shared_settings
 from .sources import repository_root
 from .transport import opener
 
@@ -207,9 +208,9 @@ def _retire(settings: Settings, record: Dict[str, Any]) -> None:
 
 
 def _compare(settings: Settings, record: Dict[str, Any]) -> None:
-    """Say that the service runs with another model than this command names; never replace it, since
-    an IDE may be using it."""
-    running, wanted = record.get("settings"), model_settings(settings)
+    """Say that the service runs with other settings than this command's, of those its models share; never
+    replace it, since an IDE may be using it."""
+    running, wanted = record.get("settings"), shared_settings(settings)
     if not isinstance(running, dict) or running == wanted:
         return
     names = {attr: var for attr, var, _, _ in SETTINGS}
@@ -295,6 +296,14 @@ def local(settings: Settings) -> Client:
             tail = (settings.home / "service.log").read_text(encoding="utf-8", errors="replace")[-2000:]
         raise ClientError(0, f"the local service did not start; its log, {settings.home / 'service.log'}, "
                              f"ends with:\n{tail}")
+
+
+def named(settings: Settings) -> Dict[str, Any]:
+    """What a call says of its model: all that loading it takes. Its key goes to the service of this
+    machine alone, behind its token (§9). A server chooses its own, and is told none."""
+    if settings.url:
+        return {}
+    return {"model": {name: value for name, value in asdict(model_of(settings)).items() if value}}
 
 
 def connect(settings: Settings) -> Client:

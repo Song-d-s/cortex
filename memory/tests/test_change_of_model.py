@@ -17,11 +17,18 @@ from cortex_core.vectors import InMemoryVectorStore
 from cortex_memory import cli, engine as engine_module
 from cortex_memory.cli import reading_lines
 from cortex_memory.embedders import EmbedderError
-from cortex_memory.engine import Engine, build_embedder, model_id, settings_of
-from cortex_memory.settings import load
+from cortex_memory.engine import Engine
+from cortex_memory.models import stand_in
+from cortex_memory.settings import load, model_of
 from cortex_memory.testing import HashEmbedder, HashSparseEncoder
+from cortex_memory.worker import build
 
 FIRST, SECOND = "test:hashed-trigrams-64-w128", "test:hashed-trigrams-64-w64"
+
+
+def built(model, settings):
+    """A model in this process: what runs one in its own has its tests in ``test_side_by_side``."""
+    return build(model, settings.sparse, "")
 
 
 class ChangeCase(EngineCase):
@@ -29,7 +36,13 @@ class ChangeCase(EngineCase):
 
     def setUp(self):
         super().setUp()
+        self.patched(build_embedder=built)
         self.store = InMemoryVectorStore()
+
+    def patched(self, **names):
+        patched = mock.patch.multiple(engine_module, **names)
+        patched.start()
+        self.addCleanup(patched.stop)
 
     def service(self, window=128, *, server=False, embedder=None, load_it=True, **extra) -> Engine:
         settings = load({"CORTEX_MEMORY_HOME": str(self.base / "shared"), "CORTEX_MEMORY_TESTING": "1",
@@ -38,10 +51,11 @@ class ChangeCase(EngineCase):
         with mock.patch.object(engine_module, "build_store", return_value=self.store):
             engine.open()
         if load_it:
-            built = (embedder, HashSparseEncoder()) if embedder else build_embedder(settings)
-            with mock.patch.object(engine_module, "build_embedder", return_value=built):
+            given = (embedder, HashSparseEncoder()) if embedder else built(model_of(settings), settings)
+            with mock.patch.object(engine_module, "build_embedder", return_value=given):
                 engine.load()
-                engine.require()
+                with engine.ready():
+                    pass
         self.addCleanup(self.ended, engine)
         if isinstance(embedder, Gated):
             self.addCleanup(embedder.open.set)                 # first: the engine ends once it is open
@@ -96,7 +110,7 @@ class LocalTest(ChangeCase):
     def test_of_several_models_the_one_that_read_the_source_whole_last_answers(self):
         slow = self.source("slow", guide(5))
         for day, window in ((3, 128), (2, 96), (1, 80)):
-            with mock.patch.object(engine_module, "now", return_value=f"2026-01-0{day}T00:00:00+00:00"):
+            with mock.patch.object(engine_module, "now", lambda *_: f"2026-01-0{day}T00:00:00+00:00"):
                 self.index(slow, engine=self.service(window))
         changed = self.service(64, embedder=self.gated())
         self.assertEqual(self.found(changed, slow)[0], {"slow": {FIRST}}, "by its date: neither the last name nor the last read here")
@@ -132,21 +146,21 @@ class LocalTest(ChangeCase):
         self.index(slow, engine=self.service())
         changed, arrived = self.service(64, load_it=False), threading.Event()
 
-        def built(settings):
-            if settings.embedder_window == 64:
+        def late(model, settings):
+            if model.window == 64:
                 arrived.wait(20)
                 raise EmbedderError("no network")
-            return build_embedder(settings)
+            return built(model, settings)
         self.addCleanup(arrived.set)
-        with mock.patch.object(engine_module, "build_embedder", side_effect=built):
+        with mock.patch.object(engine_module, "build_embedder", late):
             changed.load()
             models, reading = self.found(changed, slow)
             self.assertEqual((models, reading["slow"]["answers"]), ({"slow": {FIRST}}, True))
             self.assertEqual(changed.status()["model_state"], "loading")
             changed.drop_source("another")                     # a download holds back no drop
             arrived.set()
-            with self.assertRaisesRegex(EmbedderError, "no network"):
-                changed.require()
+            with self.assertRaisesRegex(EmbedderError, "no network"), changed.ready():
+                pass
             with self.assertRaisesRegex(EmbedderError, "no network"):
                 self.found(changed, slow)
 
@@ -158,16 +172,16 @@ class LocalTest(ChangeCase):
         self.index(rules, engine=changed)
         gate = threading.Event()
 
-        def built(settings):
+        def gone(*_):
             gate.wait(20)
             raise EmbedderError("its files are gone")
         self.addCleanup(gate.set)
-        with mock.patch.multiple(engine_module, build_embedder=built, MODEL_WAIT=0.2):
+        with mock.patch.multiple(engine_module, build_embedder=gone, MODEL_WAIT=0.2):
             models, reading = self.found(changed, rules, slow)
             self.assertEqual((models, reading["slow"]["answers"]), ({"rules": {SECOND}}, False))
             self.assertIn(f"{FIRST} is loading", reading["slow"]["error"])
             gate.set()
-            wait_until(lambda: all(model.ready.is_set() for model in changed.others.values()), step=0.01)
+            wait_until(lambda: all(model.state != "loading" for model in changed.models.values()), step=0.01)
         models, reading = self.found(changed, rules, slow)
         self.assertEqual(models, {"rules": {SECOND}})
         self.assertIn("its files are gone", reading["slow"]["error"])
@@ -182,17 +196,17 @@ class LocalTest(ChangeCase):
         wait_until(lambda: task.state == "done", step=0.01)
         changed.index_local(str(self.base), [slow])
         self.found(changed, slow)
-        self.assertEqual(len(changed.others), 1)
+        self.assertEqual([row["model"] for row in changed.status()["models"]], [SECOND, FIRST])
         data = changed.status()
         self.assertEqual({row["id"]: (row["model"], row["docs"]) for row in data["sources"]},
                          {"rules": (SECOND, 2), "slow": (FIRST, 100)})
-        self.assertEqual(len(data["warnings"]), 1)
-        self.assertIn("1 source still answers from it", data["warnings"][0])
+        self.assertEqual(data["warnings"], [], "a collection that a source answers from is not stale")
+        self.assertEqual(changed.drop_stale()["collections"] if not changed.working else [], [])
         embedder.open.set()
         wait_until(lambda: not changed.working, step=0.01)
         self.assertIn("--drop-stale", changed.status()["warnings"][0])
         self.assertEqual(len(changed.drop_stale()["collections"]), 1)
-        self.assertEqual((changed.status()["warnings"], changed.others), ([], {}), "its model is let go too")
+        self.assertEqual((changed.status()["warnings"], [row["model"] for row in changed.status()["models"]]), ([], [SECOND]))
 
 
 class Listening(BaseHTTPRequestHandler):
@@ -201,6 +215,10 @@ class Listening(BaseHTTPRequestHandler):
     def do_POST(self):
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         self.server.received.append(body)
+        if hasattr(self.server, "keys"):
+            self.server.keys.append(self.headers["Authorization"])
+        if getattr(self.server, "refuses", False):                       # and quotes the key, as some do
+            return self.send_error(401, explain=f"wrong key: {self.headers['Authorization']}")
         texts = body["input"] if isinstance(body["input"], list) else [body["input"]]
         vectors = HashEmbedder().embed_documents(texts)
         answer = json.dumps({"data": [{"index": i, "embedding": v} for i, v in enumerate(vectors)]}).encode()
@@ -236,7 +254,7 @@ class ExternalTest(ChangeCase):
         models, reading = self.found(changed, slow)
         self.assertEqual((models, reading["slow"]["answers"]), ({}, False))
         changed.status()
-        self.assertEqual((self.endpoint.received, changed.others), ([], {}))
+        self.assertEqual((self.endpoint.received, list(changed.models)), ([], [changed.default.wanted]))
 
     def test_a_local_model_answers_until_the_external_one_holds_the_source(self):
         slow = self.source("slow", guide(5))
@@ -244,20 +262,19 @@ class ExternalTest(ChangeCase):
         changed = self.service(**self.external)
         with mock.patch.object(engine_module, "REFRESH_WAIT", 5.0):
             self.index(slow, engine=changed)
-            self.assertEqual(self.found(changed, slow)[0], {"slow": {changed.wanted.id}})
+            self.assertEqual(self.found(changed, slow)[0], {"slow": {changed.default.id}})
 
     def test_a_model_s_id_is_known_before_it_loads(self):
         for given in (self.external, {**self.external, "CORTEX_MEMORY_EMBEDDER_DOCUMENT_PREFIX": "passage: "},
                       {**self.external, "CORTEX_MEMORY_EMBEDDER_WINDOW": "256"}, {"CORTEX_MEMORY_EMBEDDER": "testing"}):
             settings = load({"CORTEX_MEMORY_HOME": str(self.base), "CORTEX_MEMORY_TESTING": "1", **given})
-            self.assertEqual(model_id(settings), build_embedder(settings)[0].model_id)
-            local = settings_of(settings, model_id(settings))
-            self.assertEqual(local and model_id(local), None if "openai" in model_id(settings) else model_id(settings))
-        settings = load({"CORTEX_MEMORY_HOME": str(self.base),
-                         "CORTEX_MEMORY_EMBEDDER_MODEL": "sentence-transformers/paraphrase-multilingual-mpnet-base-v2"})
-        self.assertTrue(model_id(settings).endswith("mpnet-base-v2@128"), "the window it was trained on")
-        self.assertEqual(model_id(settings_of(settings, model_id(settings))), model_id(settings))
-        self.assertIsNone(settings_of(settings, FIRST), "the test embedder is for tests")
+            wanted = model_of(settings)
+            self.assertEqual(wanted.id, built(wanted, settings)[0].model_id)
+            self.assertEqual(stand_in(wanted.id, testing=True), None if "openai" in wanted.id else wanted)
+        wanted = model_of(load({"CORTEX_MEMORY_EMBEDDER_MODEL": "sentence-transformers/paraphrase-multilingual-mpnet-base-v2"}))
+        self.assertTrue(wanted.id.endswith("mpnet-base-v2@128"), "the window it was trained on")
+        self.assertEqual(stand_in(wanted.id), wanted)
+        self.assertIsNone(stand_in(FIRST), "the test embedder is for tests")
 
 
 class ServerTest(ChangeCase):
@@ -293,13 +310,13 @@ class ServerTest(ChangeCase):
         data = changed.status()
         self.assertEqual([(row["id"], row["ref"], row["model"], row["docs"], row["commit"]) for row in data["sources"]],
                          [("rules", "main", SECOND, 1, "c1"), ("slow", "develop", FIRST, 5, "c1")])
-        self.assertIn("1 source still answers from it, not pushed again", data["warnings"][0])
+        self.assertEqual((data["sources"][1]["wanted"], data["warnings"]), (SECOND, []))
 
     def test_the_first_search_waits_for_the_previous_model_longer_than_for_a_read(self):
         self.pushed(self.service(server=True), "slow", guide(5))
         changed = self.service(64, server=True)
         with mock.patch.object(engine_module, "build_embedder",
-                               side_effect=lambda settings: time.sleep(1) or build_embedder(settings)):
+                               side_effect=lambda *given: time.sleep(1) or built(*given)):
             self.assertEqual(self.found(changed, {"id": "slow"}), ({"slow": {FIRST}}, {}))
 
     def test_a_source_that_only_an_external_model_holds_is_named(self):
