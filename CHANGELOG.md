@@ -7,6 +7,9 @@ release note under [`changelog/`](changelog/).
 
 ## [Unreleased]
 
+### Fixed
+- **An integer with too many digits in a TOML file is reported with the file's name.** The command, the runtime and the memory engine handle it like other TOML parse errors (#460).
+
 ## [1.11.1] - 2026-12-29 — The Ravenous Bugblatter Beast of Traal _(Released)_
 [Full notes](changelog/1.11.1.md)
 
