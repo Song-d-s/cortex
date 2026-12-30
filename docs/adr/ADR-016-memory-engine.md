@@ -471,3 +471,38 @@ The first review pass on the five pull requests found the text above silent, or 
 ### 2026-12-29 — one name is reserved, not two
 
 - **`xodlabs-cortex-memory` has no placeholder** (§3.10), on PyPI or on TestPyPI ([#449](https://github.com/xod-labs/cortex/issues/449)). An index refuses a second *pending* publisher that names the same repository, workflow and environment, even for another project, and both distributions are published by `memory-publish.yml` from the environment `pypi`. So `xodlabs-cortex-core` alone exists beforehand, by #86 on PyPI and by a placeholder uploaded by hand on TestPyPI, and holds the publisher in its settings; `xodlabs-cortex-memory` has the pending one, and its first publication creates it. Until that day the name is not reserved: whoever takes it first has it, and the publication fails. 1.11.0 was published this way. The steps, in their order, are in [the publishing page](../memory/publishing.md).
+
+### 2026-12-29 — a search does not wait for an index (proposed, for 1.12.0)
+
+The maintainer decided that day that the two points of 2026-12-27 — *changing model, and what is left open* — ship first and alone, in 1.12.0. The entry they were joined to, #431, follows in 1.13.0 ([ADR-017](ADR-017-memory-entry.md)). On 2026-12-30 they added a third: several models at once. How they work is proposed here. The release carries no record of its own: its size sheet is in its first pull request ([§10.1](../process/adr-implementation.md#101-the-size)).
+
+- **A search waits 5 seconds at most for a re-read** (§3.8). It still re-reads a checkout at most once every 30 seconds, now as a task: an edit of a few sections is found by the search that follows it, as today, and past 5 seconds the search answers with what the index held. The task goes on; another search joins it and starts none.
+- **A source read for the first time answers nothing until it is read whole**, decided by the maintainer on 2026-12-30. A source half read would answer as if the rest did not exist. The sources already read whole answer meanwhile — the spec, often, which another project had indexed. With none of them ready, the search says that the index is under way, and returns no hit. This replaces the BM25 alone that #431 had planned.
+- **The answer says what is missing, and how far it is.** Beside `hits`, `indexing` lists each source being read, whether it answers meanwhile, its chunks done and their total, and the time left at the pace so far, once known. It is empty when everything was read. `status` gives the same, and `cortex-memory status` shows it to a person. The smallest sources are read first: a team's rules are ready before its documentation.
+- **A changed section keeps its old text until the new one is written.** Today an index deletes every changed section, then embeds. The deletion moves into the batch that replaces it, just before the write: a run cut short leaves a section missing, which the next one adds, never one that is half old.
+- **Several models serve side by side.** Decided by the maintainer on 2026-12-30: the developer chooses a model project by project, and a server the model of what it holds.
+  - Locally, a call names its model, and the service loads it on demand: one collection per model, as today. A command whose settings differ from the service's no longer asks for a `stop`. A source that two projects read with two models — the spec — is embedded once for each.
+  - On a server, `CORTEX_MEMORY_SOURCE_MODELS` names a file that gives a source its model; the others take the server's default. A client still chooses none (§3.6). A search over sources of two models merges their lists by rank: their cosines do not compare.
+  - A model unused for 10 minutes leaves memory. Its embedded store closes with it: each model now has its own folder in `index/`, since qdrant loads every collection of a folder it opens — the cost left open on 2026-12-27. The folder of 1.11 is copied into them once, by the `read` below, with no embedding.
+  - Cortex sets no limit: what several models weigh together is the machine's to bear. `status` names those in memory.
+- **After a change of model, the previous one answers** until the new collection holds every source the search names. The service records which sources each collection holds in full, and no list mixes two models. Both models are in memory until then. The previous collection is not updated meanwhile: a text edited since the change is found as it was. The answer names its model.
+- **A previous external embedder is not asked**: its address and its key left with the settings. Each source then answers once the new collection holds it whole, as in a first index.
+- **On a server, pushes fill the new collection**, by the same rule: a search moves to it once each source it names was pushed again. `status` names those that were not.
+- **A model still loading** is waited for 30 seconds, then the search is answered `503`, with the model's name and the reason: a first download takes longer than a client waits.
+- **`VectorStore.read(collection, where)`** yields whole points, as `upsert` takes them; `points` does not change. Filling another store is one written from the other, with no embedding. What is kept of a dense vector is its direction, all that a cosine reads: qdrant normalises what it stores.
+- **No command copies a store.** A developer's index holds texts that never leave the machine (§3.4), and a copy to a team's server would send them. A command comes with a second backend, if one does.
+- **Versions** (§3.10): `xodlabs-cortex-core` 0.2.0, which gains a method, and `xodlabs-cortex-memory` 0.2.0, which requires it.
+
+Three phases, with [#459](https://github.com/xod-labs/cortex/issues/459) and [#461](https://github.com/xod-labs/cortex/issues/461) beside them:
+
+1. **The index in the background.**
+   - with the default model and an index that takes minutes, a first search answers in 10 seconds, with the hits of the sources read whole and none of the others, and gives the progress of those; the same search afterwards finds what a finished index finds
+   - an index killed midway, then run again, leaves the store an uninterrupted one leaves
+   - a one-section edit is found by the next search, as in 1.11.1
+2. **The vectors read back, and the previous model.**
+   - from a change of model to the end of the index, a search is answered by the previous model alone, then by the new one alone
+   - the contract suite writes one store from another's `read`, and both rank the same hits for the same queries
+3. **Several models side by side.**
+   - two projects with two models are searched in turn, with no `stop`, and each finds what it finds alone
+   - an index of 1.11 is served after the update with no text embedded again
+   - a model unused for 10 minutes gives its memory back, measured on the three systems
