@@ -241,7 +241,7 @@ class SearchTest(EngineCase):
         with mock.patch.object(engine_module, "MODEL_WAIT", 0.05), self.assertRaises(Loading) as caught:
             engine.search("x", [self.source("rules", RULES)])
         self.assertEqual(caught.exception.status, 503)
-        self.assertIn("the model testing is still loading", str(caught.exception))
+        self.assertIn("the model test:hashed-trigrams-64-w128 is still loading", str(caught.exception))
 
 
 class TurnsTest(unittest.TestCase):
