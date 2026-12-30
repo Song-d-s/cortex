@@ -210,7 +210,7 @@ def _retire(settings: Settings, record: Dict[str, Any]) -> None:
 def _compare(settings: Settings, record: Dict[str, Any]) -> None:
     """Say that the service runs with other settings than this command's, of those its models share; never
     replace it, since an IDE may be using it."""
-    running, wanted = record.get("settings"), shared_settings(settings)
+    running, wanted = record.get("shared"), shared_settings(settings)  # 1.11 reads "settings": all of them
     if not isinstance(running, dict) or running == wanted:
         return
     names = {attr: var for attr, var, _, _ in SETTINGS}

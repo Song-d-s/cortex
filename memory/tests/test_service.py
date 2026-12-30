@@ -195,6 +195,7 @@ if "serve" in sys.orig_argv:
         self.assertIn("CORTEX_MEMORY_SPARSE", other.stderr)
         self.assertIn("cortex-memory stop", other.stderr)
         self.assertEqual(self.run_cli("status").stderr, "", "the same settings: nothing to say")
+        self.assertNotIn("settings", self.record(), "a command of 1.11 compares all of them, and would ask for a stop")
         self.assertIn("stopped", self.run_cli("stop").stdout)
         self.assertIn("no local service", self.run_cli("stop").stdout)
         self.assertEqual(self.run_cli("--sparse", "off", "status").stderr, "")

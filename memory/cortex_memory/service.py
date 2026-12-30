@@ -289,7 +289,7 @@ def serve(settings: Settings, *, host: str = "127.0.0.1", port: Optional[int] = 
     if not server_mode:
         write_json(record, {"pid": os.getpid(), "port": bound, "token": token, "instance": engine.instance,
                             "version": __version__, "api": API_VERSION,
-                            "settings": shared_settings(settings)}, mode=0o600)
+                            "shared": shared_settings(settings)}, mode=0o600)
     engine.load()
 
     def watch():
