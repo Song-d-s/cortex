@@ -94,7 +94,7 @@ def _loosely(root: Path) -> Optional[config.Project]:
     def read(name: str) -> dict:
         try:
             return tomllib.loads(cascade.read_file(str(root / name)).decode("utf-8-sig"))    # a pipe: no wait
-        except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError):
+        except (OSError, ValueError):
             return {}
 
     found = config.loose_pin(str(root))

@@ -158,6 +158,14 @@ class ProjectFileTests(unittest.TestCase):
         self.root = Path(tempfile.mkdtemp(prefix="cortex-cascade-"))
         self.addCleanup(shutil.rmtree, self.root, ignore_errors=True)
 
+    def test_an_integer_too_long_to_parse_gives_no_loose_pin(self):
+        (self.root / "cortex.toml").write_text("version = " + "9" * 5000, encoding="utf-8")
+        self.assertIsNone(cascade.loose_version(str(self.root)))
+        self.assertIsNone(cascade.loose_agents(str(self.root)))
+        self.assertEqual(cascade.loose_versions(str(self.root)), {})
+        with self.assertRaisesRegex(project.ProjectFileError, "cortex.toml: "):
+            cascade.read_project(str(self.root))
+
     def test_both_files_read_and_checked(self):
         (self.root / "cortex.toml").write_text('version = "1.7.0"\ntheme = "h2g2"\n', encoding="utf-8")
         (self.root / "cortex.local.toml").write_text('theme = "none"\n', encoding="utf-8")

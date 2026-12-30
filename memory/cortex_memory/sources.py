@@ -279,9 +279,10 @@ class Tree:
 
     def settings(self, path: str) -> Dict[str, object]:
         """A TOML file's keys, or ``Unparsed``."""
+        text = self._read(path, _SMALL).decode("utf-8-sig", errors="replace")
         try:
-            return tomllib.loads(self._read(path, _SMALL).decode("utf-8-sig", errors="replace"))
-        except tomllib.TOMLDecodeError as error:
+            return tomllib.loads(text)
+        except ValueError as error:
             raise Unparsed(f"{path}: {error}") from None
         except RecursionError:
             raise Unparsed(f"{path}: its values are nested too deep") from None
