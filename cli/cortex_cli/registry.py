@@ -103,9 +103,10 @@ def _read(path: Path) -> List[Entry]:
         raise RegistryError(f"{display(str(path))} cannot be read — {sync.os_error(error)}")
     try:
         data = tomllib.loads(text)
-        project.check_registry(data, display(str(path)))
-    except tomllib.TOMLDecodeError as error:
+    except ValueError as error:
         raise RegistryError(f"{display(str(path))}: {error}")
+    try:
+        project.check_registry(data, display(str(path)))
     except LaterFormatError as error:
         raise RegistryError(f"{error}: this cortex is older than the one that wrote it — update it:\n"
                             f"    {store.update_command()}")
@@ -137,7 +138,7 @@ def _write(path: Path, entries: List[Entry]) -> None:
     try:
         text.encode("utf-8")
         project.check_registry(tomllib.loads(text))
-    except (UnicodeEncodeError, tomllib.TOMLDecodeError, ProjectFileError) as error:
+    except ValueError as error:
         raise RegistryError(f"{display(str(path))} is not written: it would not read back — {error}")
     for tries_left in range(REPLACE_TRIES - 1, -1, -1):
         try:

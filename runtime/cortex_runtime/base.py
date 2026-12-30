@@ -71,7 +71,10 @@ def read_pin(root: Path) -> Optional[Pin]:
     remedy = "cortex sync refuses this file too"
     alone = None        # before 1.8.0, what 1.7.0's grammar — every key required — says of cortex.toml read alone
     try:
-        data = tomllib.loads(path.read_bytes().decode("utf-8-sig"))
+        try:
+            data = tomllib.loads(path.read_bytes().decode("utf-8-sig"))
+        except ValueError as error:
+            raise ValueError(f"{project.PROJECT_FILE} of this workspace cannot be read: {error}") from None
         local = _local(Path(root))          # after cortex.toml, as the command reads them
         before = project.is_version(data.get("version")) and project.before_team(data["version"])
         if before:
@@ -133,8 +136,6 @@ def read_pin(root: Path) -> Optional[Pin]:
         found = cascade.resolve(data, None, {}, {}, locked=True, team_data=team, committed=committed, team_name=name)
     except OSError as error:
         raise ValueError(f"{project.PROJECT_FILE} of this workspace cannot be read: {error.strerror or error}")
-    except (UnicodeDecodeError, tomllib.TOMLDecodeError) as error:
-        raise ValueError(f"{project.PROJECT_FILE} of this workspace cannot be read: {error}")
     except project.ProjectFileError as error:
         raise ValueError(f"{error} — {remedy}")
     team_version = None if not found.team or team is None else team.get("version")
@@ -209,7 +210,7 @@ def _local(root: Path) -> Mapping[str, Any]:
         data = tomllib.loads(raw.decode("utf-8-sig"))
     except UnicodeDecodeError:
         raise LocalUnreadable(f"{project.LOCAL_FILE}: not UTF-8 text — cortex sync refuses this file too") from None
-    except tomllib.TOMLDecodeError as error:
+    except ValueError as error:
         raise LocalUnreadable(f"{project.LOCAL_FILE}: {error} — cortex sync refuses this file too") from None
     return {key: data[key] for key in ("version", "synced") if key in data}
 

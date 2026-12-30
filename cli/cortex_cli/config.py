@@ -263,9 +263,13 @@ def _read(path: str, name: Optional[str] = None) -> Dict:
             text = fh.read().decode("utf-8-sig")    # a byte order mark, as Notepad writes one
     except UnicodeDecodeError:
         raise ConfigError(f"{name}: not UTF-8 text")
+    return _parse_toml(text, name)
+
+
+def _parse_toml(text: str, name: str) -> Dict:
     try:
         return tomllib.loads(text)
-    except tomllib.TOMLDecodeError as error:
+    except ValueError as error:    # TOMLDecodeError, or int() refusing too many digits (#460)
         raise ConfigError(f"{name}: {error}")
 
 
@@ -794,7 +798,7 @@ def _comment(line: str, key: str) -> str:
         try:
             if key in tomllib.loads(body[:index]):
                 return body[len(body[:index].rstrip()):]
-        except tomllib.TOMLDecodeError:
+        except ValueError:
             continue
     return ""
 
@@ -834,7 +838,7 @@ def set_keys(text: Optional[str], values: Dict[str, object], name: str, header: 
     text = "".join(lines)
     try:
         written = tomllib.loads(text)
-    except tomllib.TOMLDecodeError:
+    except ValueError:
         written = {}
     for key, value in values.items():
         if written.get(key) != value or (value is None and key in written):
@@ -896,7 +900,7 @@ def _between_keys(lines: list[str], index: int) -> bool:
     """A line in a multiline string can look like a theme comment or a key. Its prefix is incomplete TOML."""
     try:
         tomllib.loads("".join(lines[:index]))
-    except tomllib.TOMLDecodeError:
+    except ValueError:
         return False
     return True
 
@@ -936,9 +940,7 @@ def with_synced_theme(text: str, theme: str) -> str:
         kept.insert(at, line + newline)
     result = "".join(kept)
     try:
-        project.check_local(tomllib.loads(result))
-    except tomllib.TOMLDecodeError as error:
-        raise ConfigError(f"{LOCAL_FILE}: {error}")
+        project.check_local(_parse_toml(result, LOCAL_FILE))
     except project.ProjectFileError as error:
         raise ConfigError(str(error))
     return bom + result
@@ -951,7 +953,7 @@ def render_project(root: str, values: Dict[str, object]) -> str:
     has read a project that holds them or a team's file that gives them."""
     text = set_keys(_read_text(os.path.join(root, PROJECT_FILE)), values, PROJECT_FILE, PROJECT_HEADER)
     try:
-        project.check_project(tomllib.loads(text.lstrip("\ufeff")), project.PROJECT_REQUIRED)
+        project.check_project(_parse_toml(text.lstrip("\ufeff"), PROJECT_FILE), project.PROJECT_REQUIRED)
     except project.ProjectFileError as error:
         raise ConfigError(str(error))
     return text
@@ -1063,7 +1065,7 @@ def render_team(root: str, values: Dict[str, object], folder: str = TEAM_FOLDER)
     name = cascade.team_name(folder)
     text = set_keys(_read_text(path), values, name, "")
     try:
-        project.check_team(tomllib.loads(text.lstrip("\ufeff")), name)
+        project.check_team(_parse_toml(text.lstrip("\ufeff"), name), name)
     except project.ProjectFileError as error:
         raise ConfigError(str(error))
     return text
