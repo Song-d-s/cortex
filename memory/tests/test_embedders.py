@@ -133,6 +133,7 @@ class OpenAICompatibleTest(unittest.TestCase):
     def setUp(self):
         _Endpoint.seen = []
         os.environ["CORTEX_TEST_EMBEDDER_KEY"] = "sk-test"
+        self.addCleanup(os.environ.pop, "CORTEX_TEST_EMBEDDER_KEY", None)
 
     def make(self, **kwargs):
         return OpenAICompatibleEmbedder(self.url, kwargs.pop("model", "m"), key_env="CORTEX_TEST_EMBEDDER_KEY", **kwargs)

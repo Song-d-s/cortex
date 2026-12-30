@@ -92,9 +92,11 @@ def resident() -> int:
 
 # -- the service's side ------------------------------------------------------------------------
 
-def _environment() -> Dict[str, str]:
-    """The service's, without a server's tokens, and with the folders its own code is imported from."""
-    env = {name: value for name, value in os.environ.items() if name.removesuffix("_FILE") not in SECRETS}
+def _environment(key: str) -> Dict[str, str]:
+    """The service's, without a server's tokens nor the variable of this model's key, and with the folders
+    its own code is imported from."""
+    env = {name: value for name, value in os.environ.items()
+           if name.removesuffix("_FILE") not in SECRETS and not (key and value.strip() == key)}
     ours = [str(Path(file).resolve().parents[1]) for file in (__file__, cortex_core.__file__)]
     env["PYTHONPATH"] = os.pathsep.join([*ours, *filter(None, [env.get("PYTHONPATH")])])
     return env
@@ -105,7 +107,7 @@ class Worker:
 
     def __init__(self, model: ModelSettings, sparse: str, cache: str):
         flags = {"creationflags": 0x08000000} if os.name == "nt" else {}               # CREATE_NO_WINDOW
-        self._process = subprocess.Popen([sys.executable, "-P", "-m", "cortex_memory.worker"], env=_environment(),
+        self._process = subprocess.Popen([sys.executable, "-P", "-m", "cortex_memory.worker"], env=_environment(model.key),
                                          stdin=subprocess.PIPE, stdout=subprocess.PIPE, **flags)
         self._lock = threading.Lock()                          # of the two below, and of what is written
         self._asked: Dict[int, Future] = {}

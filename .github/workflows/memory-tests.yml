@@ -274,7 +274,7 @@ jobs:
         run: |
           docker buildx build -f memory/Dockerfile --platform linux/amd64 --load -t cortex-memory:published .
           docker run --rm --network none --entrypoint python cortex-memory:published -c \
-            "from cortex_memory.engine import build_embedder; from cortex_memory.settings import load; print(build_embedder(load())[0].embed_query('offline')[:3])"
+            "from cortex_memory.engine import build_embedder; from cortex_memory.settings import load, model_of; settings = load(); print(build_embedder(model_of(settings), settings)[0].embed_query('offline')[:3])"
 
   # One check for the whole workflow, by a name no matrix changes. The ruleset does not require it: it passes
   # when each job it needs passed or was skipped, and fails on any other result — `abandoned` too,

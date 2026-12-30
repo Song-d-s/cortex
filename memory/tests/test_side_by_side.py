@@ -4,6 +4,7 @@ embedded again."""
 
 import json
 import os
+import re
 import shutil
 import signal
 import subprocess
@@ -78,13 +79,22 @@ class WorkerTest(unittest.TestCase):
     def test_its_process_shows_no_key_and_no_token(self):
         given = ModelSettings("openai-compatible", "m", 512, "http://127.0.0.1:9", key="sk-SECRET")
         started = []
-        with mock.patch.dict(os.environ, {"CORTEX_MEMORY_TOKEN": "token-SECRET", "CORTEX_MEMORY_INDEX_TOKEN_FILE": "SECRET"}), \
+        with mock.patch.dict(os.environ, {"CORTEX_MEMORY_TOKEN": "token-SECRET", "CORTEX_MEMORY_INDEX_TOKEN_FILE": "SECRET",
+                                          "OURS": "sk-SECRET\n"}), \
                 mock.patch.object(subprocess, "Popen", side_effect=lambda *a, **k: started.append((a, k)) or real(*a, **k)) as _, \
                 self.assertRaises(EmbedderError) as failed:
             Worker(given, "off", "")
         ((arguments, options),) = started
         self.assertNotIn("SECRET", f"{arguments} {options['env']}")
         self.assertNotIn("SECRET", f"{failed.exception} {given!r}")
+
+    def test_what_builds_the_image_and_what_checks_it_load_a_model(self):
+        root = Path(__file__).resolve().parents[2]
+        for path in ("memory/Dockerfile", ".github/workflows/memory-tests.yml"):
+            code, = re.findall(r'"(from cortex_memory\.engine import build_embedder; [^"]+)"', (root / path).read_text(encoding="utf-8"))
+            with self.subTest(path), tempfile.TemporaryDirectory() as home:
+                done = subprocess.run([sys.executable, "-c", code], env=environ(Path(home)), capture_output=True, text=True, timeout=60)
+                self.assertEqual((done.returncode, done.stderr), (0, ""))
 
     @unittest.skipIf(os.name == "nt", "Windows has no such signal")
     def test_it_ends_with_the_service_even_killed(self):
