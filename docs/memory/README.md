@@ -5,7 +5,7 @@ an agent asks what answers a question, not which file is named like it.
 [ADR-016](../adr/ADR-016-memory-engine.md) records the design. [The bench](bench.md) records how
 each choice was measured. [Publishing](publishing.md) lists the steps a maintainer takes once.
 
-The engine is a separate, optional component. The `cortex` binary does not change. From 1.12.0
+The engine is a separate, optional component. The `cortex` binary does not change. From 1.13.0
 (#431), `cortex mcp` reaches the engine for you. Until then, you run it yourself.
 
 ## Install
