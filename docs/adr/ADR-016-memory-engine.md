@@ -551,3 +551,17 @@ The text above was silent on the points below.
 - **1.11 recorded nowhere which sources it had read whole.** Locally, the previous model therefore answers for those read since the update.
 - **`VectorStore.read` promises no order**, and an empty sparse vector may come back as none: a server gives neither back.
 - **Core moves to 0.2.0**, and the component requires `>=0.2,<0.3` (§3.10).
+
+### 2026-12-30 — phase 3 of 1.12.0, as written
+
+- **Every model runs in a process of its own**, an external one too, with the sparse encoder beside it. The service writes what loading it takes on that process's input, the key among it, then its requests. It ends with its input, so with the service, even killed. One that dies, as when memory runs out, fails what it was asked, and starts again at the next call.
+- **What it gives back**: measured by `python -m cortex_memory.bench dropped`, whose first table is the service's.
+- **A model is what loading it takes**, the key included: two keys of one provider are two processes, which share a collection. An entry leaves with its model, and its key with it.
+- **A command always names its model.** One with other settings still asks for a `stop` for the two that every model shares: `CORTEX_MEMORY_SPARSE` and `CORTEX_MEMORY_QDRANT_URL`.
+- **The default model still loads when the service starts**: the command that started it is about to ask for it.
+- **A model that failed to load is tried again** 5 seconds later, at the next call: no `stop` is needed once the network is back.
+- **A collection's folder** is named by the start of its model's id and a hash, for Windows' 260 characters. `collection.json`, beside qdrant's files, says what it holds while it is closed.
+- **While 1.11's folder is copied**, a search waits 30 seconds, then is answered `503`, and says why.
+- **`--drop-stale` drops the collections that read none of the sources last**, but that of the command's model (§3.4 dropped every other model's). With several models, those are in use: a project's own sources keep its model's. After a change of model, the previous one's goes once every source has moved.
+- **A server's file** has one `[[model]]` table for each model, with its `sources`. A key is refused in it: `key_env` or `key_file` names where it is. One whose model fails holds back no source of another.
+- **`status` loads no model**, and gives each one's memory.

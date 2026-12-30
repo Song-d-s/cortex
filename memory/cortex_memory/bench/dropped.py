@@ -63,7 +63,7 @@ def served(model: str, models: Optional[str], texts: List[str]) -> List[dict]:
         given = {"CORTEX_MEMORY_HOME": home, "CORTEX_MEMORY_EMBEDDER_MODEL": model, **({"CORTEX_MEMORY_MODELS": models} if models else {})}
         docs = Path(home, "project", "docs")
         docs.mkdir(parents=True)
-        (docs / "guide.md").write_text("\n".join(f"# {i}\n\n{text[:1500]}\n" for i, text in enumerate(texts)), encoding="utf-8")
+        (docs / "guide.md").write_text("\n".join(f"# {i}\n\n{text[:300]}\n" for i, text in enumerate(texts)), encoding="utf-8")
         source = {"id": "project", "kind": "local", "root": str(docs.parent), "ref": "local:project"}
         engine = Engine(load(given), server=False)
         engine.open()

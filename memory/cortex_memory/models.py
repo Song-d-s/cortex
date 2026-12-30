@@ -103,9 +103,9 @@ class Model:
         return True
 
     def resident(self) -> Optional[int]:
-        """What its process holds in RAM, in bytes, when it has one."""
+        """What its process holds in RAM, in bytes, when it has one. To ask it is not to use it."""
+        indexer = self._indexer
         try:
-            with self.using() as indexer:
-                return indexer.embedder.resident()
-        except (EmbedderError, AttributeError):
+            return indexer.embedder.resident()
+        except (EmbedderError, AttributeError):                # it left meanwhile, or runs in this process
             return None

@@ -24,7 +24,7 @@ import threading
 import time
 import traceback
 import uuid
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 from itertools import zip_longest
@@ -35,7 +35,7 @@ from cortex_core.vectors import Filter, Match, VectorStoreError
 
 from . import __version__, models
 from .embedders import EmbedderError
-from .folders import Folders
+from .folders import OLD, Folders
 from .indexer import Indexer, Listed, MissingText, Report, collection_name
 from .models import Model, stand_in
 from .settings import ModelSettings, Settings, SettingsError, model_of, model_settings, source_models
@@ -56,6 +56,10 @@ KINDS = ("git", "spec", "local")
 INDEXING = ("`indexing` lists the sources being read now, and those that wait for a model: one whose `answers` is "
             "false has no hit here yet — say so, and search again later; an empty list means that every source "
             "was read. Each hit names its `model`; scores of two models do not compare, the order does.")
+
+
+#: What is said while the index of 1.11 is copied: about a minute for 9,000 points.
+COPYING = "the index of an earlier version is being copied, each model in a folder of its own: nothing is embedded again"
 
 
 class Refused(Exception):
@@ -265,6 +269,22 @@ class Engine:
                 raise
             finally:
                 self.prepared.set()
+
+    def _opened(self) -> None:
+        """Wait a while for the store, as for a model. One that did not open is tried again."""
+        if self.prepared.is_set() and not self.broken:
+            return
+
+        def prepare():
+            with suppress(Exception):                          # told below
+                self._prepare()
+        preparing = threading.Thread(target=prepare, name="cortex-memory-prepare", daemon=True)
+        preparing.start()
+        preparing.join(MODEL_WAIT)
+        if preparing.is_alive():
+            raise Loading(f"{COPYING} — ask again in a while")
+        if self.broken:
+            raise VectorStoreError(f"the index did not open — {self.broken}")
 
     def _load(self, model: Model) -> Indexer:
         self._prepare()
@@ -626,9 +646,7 @@ class Engine:
         the call named. On a server, it holds back no source of another."""
         for _, _, _, model in sources:
             model.start()
-        if not self.prepared.wait(MODEL_WAIT):
-            raise Loading("the index of an earlier version is being copied, each model in a folder of its own: nothing "
-                          "is embedded again — ask again in a while")
+        self._opened()
         holdings, others, alone = self.holdings(), set(), set()
         for source, _, _, model in sources:
             held, collection = self._place(source, holdings, model)
@@ -688,7 +706,8 @@ class Engine:
         if not self.server:
             data["service"] = {"pid": os.getpid(), "started": self.started, "home": str(home)}
         if self.broken or not self.prepared.is_set():
-            data["warnings"] += [f"the index did not open — {self.broken}"] if self.broken else []
+            data["warnings"] += [f"the index did not open — {self.broken}"] if self.broken else \
+                [COPYING] if (home / "index" / OLD).is_dir() else []
             return data
         indexing, holdings = self._indexing(wired)
         data["indexing"] = list(indexing.values())
@@ -834,7 +853,7 @@ class Engine:
         if self.server:
             raise Refused("on a server, `--drop-source` removes a source; `--drop-stale` is local")
         wanted = self._entry(self._given(model) or self.default.wanted)
-        self._prepare()
+        self._opened()
         dropped = {"checkouts": [], "sources": [], "collections": []}
         shared = bool(self.settings.qdrant_url)
         with self._alone():
@@ -968,7 +987,7 @@ class Engine:
         """Every point of a source, in every collection, and what is recorded of it."""
         if not source_id:
             raise Refused("`--drop-source` names a source")
-        self._prepare()
+        self._opened()
         with self._alone(source_id):
             dropped = 0
             for info in self.store.collections():

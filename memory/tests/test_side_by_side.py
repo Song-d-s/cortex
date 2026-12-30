@@ -20,12 +20,13 @@ from support import alive, command, environ, requires_service, stop, wait_until,
 from test_background import RULES, guide
 from test_change_of_model import FIRST, SECOND, Listening
 
-from cortex_core.vectors import Filter, Match
+from cortex_core.vectors import Filter, Match, VectorStoreError
 from cortex_memory import engine as engine_module, folders
 from cortex_memory.embedders import EmbedderError
-from cortex_memory.engine import Engine, Refused
+from cortex_memory.engine import Engine, Loading, Refused
 from cortex_memory.folders import ABOUT, OLD, Folders
 from cortex_memory.indexer import Indexer
+from cortex_memory.models import stand_in
 from cortex_memory.settings import ModelSettings, SettingsError, load, model_of, source_models
 from cortex_memory.sources import Source, Tree
 from cortex_memory.testing import HashEmbedder, HashSparseEncoder
@@ -133,10 +134,11 @@ class FoldersTest(FolderCase):
         self.assertEqual(store.count(first.collection, Filter((Match("class", "docs"),))), 2)
         self.assertEqual([bool(f.store) for f in store._folders.values()], [True, False], "that one alone")
         killed = Folders(self.base)                             # what a service that was killed leaves
+        self.filled(store, 64, {"docs/late.md": "# Late\n\nWritten just before.\n"}, name="two")
         store._folders[first.collection].store.close()
         store._folders.clear()
         self.addCleanup(killed.close)
-        self.assertEqual({info.name: info.points for info in killed.collections()}, {first.collection: 2, second.collection: 3})
+        self.assertEqual({info.name: info.points for info in killed.collections()}, {first.collection: 3, second.collection: 3})
         killed.drop_collection(first.collection)
         self.assertEqual([info.name for info in killed.collections()], [second.collection])
 
@@ -232,6 +234,27 @@ class EngineTest(FolderCase):
         self.assertEqual((models, len(texts)), ({FIRST}, 2))
         self.assertFalse((self.base / "home/index" / OLD).exists())
 
+    def test_an_index_being_copied_is_said_and_one_that_does_not_open_too(self):
+        rules, engine, copied = self.source("rules", RULES), self.engine(), threading.Event()
+        (self.base / "home/index" / OLD).mkdir()
+        self.addCleanup(copied.set)
+
+        def copy(store):
+            copied.wait(20)
+            raise OSError("no space left")
+        with mock.patch.object(Folders, "prepare", copy), mock.patch.object(engine_module, "MODEL_WAIT", 0.2):
+            for ask in (lambda: engine.search("x", [rules]), engine.drop_stale, lambda: engine.drop_source("rules")):
+                with self.assertRaisesRegex(Loading, "being copied.*ask again"):
+                    ask()
+            self.assertEqual(engine.status([rules])["warnings"], [engine_module.COPYING])
+            copied.set()
+            wait_until(lambda: engine.broken)
+            with self.assertRaisesRegex(VectorStoreError, "no space left"):
+                engine.search("x", [rules])
+            self.assertIn("no space left", engine.status()["warnings"][0])
+        engine.default._again = 0.0
+        self.assertEqual(self.found(engine, rules, None)[0], {FIRST}, "tried again once there is room")
+
     def test_a_model_loads_when_a_call_names_it_and_leaves_once_unused_with_its_store(self):
         rules, engine = self.source("rules", RULES), self.engine()
         self.assertEqual(engine.status()["model_state"], "not in memory")
@@ -244,6 +267,13 @@ class EngineTest(FolderCase):
         processes = [model._indexer.embedder._process for model in engine.models.values()]
         engine.rest(60)
         self.assertEqual(len(engine.status()["models"]), 2, "used a moment ago")
+        small = engine._entry(stand_in(SECOND, testing=True))
+        small.used -= 100
+        engine.status()
+        engine.rest(60)
+        self.assertEqual([row["model"] for row in engine.status()["models"]], [FIRST], "a status is no use of it")
+        self.found(engine, rules, SMALL)
+        processes += [model._indexer.embedder._process for model in engine.models.values()]
         with engine.default.using():
             engine.rest(0)
             self.assertEqual([row["model"] for row in engine.status()["models"]], [FIRST], "one in use stays")

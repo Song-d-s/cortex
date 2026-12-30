@@ -63,7 +63,7 @@ def _parser() -> argparse.ArgumentParser:
     serve.add_argument("--host", default="127.0.0.1")
     serve.add_argument("--port", type=int)
 
-    sub.add_parser("stop", help="stop the local service, as after a change of model; the next command starts it")
+    sub.add_parser("stop", help="stop the local service, as after a change of --sparse; the next command starts it")
     sub.add_parser("mcp", help="the agent's tools over stdio, relayed to the service")
     sub.add_parser("bench", help="the bench (§3.9); its own arguments follow", add_help=False)
     return parser
