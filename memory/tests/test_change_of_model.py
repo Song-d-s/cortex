@@ -176,9 +176,9 @@ class LocalTest(ChangeCase):
         self.index(rules, slow, engine=self.service())
         embedder = self.gated()
         changed = self.service(64, embedder=embedder)
-        embedder.allowed.release()                             # one batch of slow's, which may come first
-        changed.index_local(str(self.base), [rules, slow])
-        wait_until(lambda: ("rules", "local:rules") in changed.whole(), step=0.01)
+        task = changed.index_local(str(self.base / "rules"), [rules])        # a project of its own
+        wait_until(lambda: task.state == "done", step=0.01)
+        changed.index_local(str(self.base), [slow])
         self.found(changed, slow)
         self.assertEqual(len(changed.others), 1)
         data = changed.status()

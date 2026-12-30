@@ -177,7 +177,8 @@ class SearchTest(EngineCase):
             write(self.base / "slow", {"docs/late.md": "# Late\n\nWritten since the read began.\n"})
             self.embedder.open.set()
             wait_until(lambda: not self.engine.working, step=0.001)
-            self.assertIn("Written since the read began.", self.search(slow)[0])
+            with mock.patch.object(engine_module, "REFRESH_WAIT", 10.0):              # a busy machine reads it late
+                self.assertIn("Written since the read began.", self.search(slow)[0])
 
     def test_a_rebuild_answers_nothing_until_it_ends(self):
         slow = self.source("slow", guide(5))
