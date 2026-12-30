@@ -3,8 +3,8 @@ dropped`. Neither onnxruntime nor the allocator promises anything; a model unuse
 service's memory only as far as these numbers say, on each system.
 
 Each round loads the model, embeds a full batch as an index does, and drops it. ``kept`` is what stays of
-what the loading added, in per cent; ``trimmed``, on Linux, the same once glibc was asked to return its
-free pages.
+what the loading added, in per cent; ``trimmed``, on Linux and macOS, the same once the allocator was
+asked to return its free pages.
 """
 
 from __future__ import annotations
@@ -42,8 +42,13 @@ def resident() -> int:
 
 
 def trim() -> bool:
-    """Ask glibc to give its free pages back; ``False`` where there is none."""
+    """Ask the allocator to give its free pages back; ``False`` where it cannot be asked."""
     try:
+        if platform.system() == "Darwin":
+            relief = ctypes.CDLL("/usr/lib/libSystem.B.dylib").malloc_zone_pressure_relief
+            relief.argtypes, relief.restype = [ctypes.c_void_p, ctypes.c_size_t], ctypes.c_size_t
+            relief(None, 0)                         # every zone, as much as it can
+            return True
         ctypes.CDLL("libc.so.6").malloc_trim(0)
     except (OSError, AttributeError):
         return False
