@@ -134,11 +134,11 @@ class FoldersTest(FolderCase):
         self.assertEqual(store.count(first.collection, Filter((Match("class", "docs"),))), 2)
         self.assertEqual([bool(f.store) for f in store._folders.values()], [True, False], "that one alone")
         killed = Folders(self.base)                             # what a service that was killed leaves
-        self.filled(store, 64, {"docs/late.md": "# Late\n\nWritten just before.\n"}, name="two")
+        store.delete(first.collection, where=Filter((Match("class", "docs"),)))
         store._folders[first.collection].store.close()
         store._folders.clear()
         self.addCleanup(killed.close)
-        self.assertEqual({info.name: info.points for info in killed.collections()}, {first.collection: 3, second.collection: 3})
+        self.assertEqual({info.name: info.points for info in killed.collections()}, {first.collection: 0, second.collection: 3})
         killed.drop_collection(first.collection)
         self.assertEqual([info.name for info in killed.collections()], [second.collection])
 
