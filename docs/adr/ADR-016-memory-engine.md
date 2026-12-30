@@ -472,9 +472,9 @@ The first review pass on the five pull requests found the text above silent, or 
 
 - **`xodlabs-cortex-memory` has no placeholder** (§3.10), on PyPI or on TestPyPI ([#449](https://github.com/xod-labs/cortex/issues/449)). An index refuses a second *pending* publisher that names the same repository, workflow and environment, even for another project, and both distributions are published by `memory-publish.yml` from the environment `pypi`. So `xodlabs-cortex-core` alone exists beforehand, by #86 on PyPI and by a placeholder uploaded by hand on TestPyPI, and holds the publisher in its settings; `xodlabs-cortex-memory` has the pending one, and its first publication creates it. Until that day the name is not reserved: whoever takes it first has it, and the publication fails. 1.11.0 was published this way. The steps, in their order, are in [the publishing page](../memory/publishing.md).
 
-### 2026-12-29 — a search does not wait for an index (proposed, for 1.12.0)
+### 2026-12-29 — a search does not wait for an index (for 1.12.0)
 
-The maintainer decided that day that the two points of 2026-12-27 — *changing model, and what is left open* — ship first and alone, in 1.12.0. The entry they were joined to, #431, follows in 1.13.0 ([ADR-017](ADR-017-memory-entry.md)). On 2026-12-30 they added a third: several models at once. How they work is proposed here, and the points its review raised were arbitrated the same day. The release carries no record of its own: its size sheet is in its first pull request ([§10.1](../process/adr-implementation.md#101-the-size)).
+The maintainer decided that day that the two points of 2026-12-27 — *changing model, and what is left open* — ship first and alone, in 1.12.0. The entry they were joined to, #431, follows in 1.13.0 ([ADR-017](ADR-017-memory-entry.md)). On 2026-12-30 they added a third: several models at once. How they work is written here, and the points its review raised were arbitrated the same day: the maintainer accepted this text on 2026-12-30. The release carries no record of its own: its size sheet is in its first pull request ([§10.1](../process/adr-implementation.md#101-the-size)).
 
 §7's numbers move: #431 is 1.13.0; what the models are used for and cost, [#467](https://github.com/xod-labs/cortex/issues/467), 1.14.0; #39, 1.15.0 and 1.17.0; #430, 1.16.0.
 
