@@ -530,3 +530,12 @@ The text above was silent on the points below.
 - **A source that cannot be read still refuses the search that names it** (2026-12-28), when it fails within the wait. A read that fails later is told by the `error` of its row.
 - **`index` reads its sources side by side**, in the turns of a search's, and never joins a read already running: it waits for it, then reads again, since a file may have changed meanwhile.
 - **Every request waits 30 seconds at most for the model**, a push's too; only what runs in the background waits longer.
+- **What a dropped model gives back, measured.** The default model loaded, a batch of 64 texts embedded, the model dropped, three times over, on GitHub's runners (`python -m cortex_memory.bench dropped`; by hand, the `memory-bench` workflow with `dropped`):
+
+  | System | Loading and embedding add | Kept once dropped | Kept once the allocator is asked for its free pages |
+  |---|---|---|---|
+  | Linux, x86-64 | 2.1 GB | 25% | 1% |
+  | macOS, arm64 | 1.8 to 2.0 GB | 33 to 39% | 17 to 24% |
+  | Windows, x86-64 | 1.7 GB | 1% | cannot be asked |
+
+  macOS passes the 20% set above, even when asked. In phase 3, each model therefore runs in a process of its own.
