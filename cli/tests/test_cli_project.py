@@ -283,6 +283,7 @@ class AddTests(ProjectTestCase):
         for text, fragment in (('format = 1\nextra = "x"\n', 'unknown key "extra"'),
                                ('format = 1\n\n[[project]]\nname = "Acme"\npath = "/x"\n', 'name "Acme" is no project'),
                                ("format = 1\n[[project]\n", "projects.toml: "),
+                               ("format = " + "9" * 5000, "projects.toml: "),
                                ("format = 2\n", "format 2 is written by a later Cortex")):
             with self.subTest(text=text):
                 self.home.mkdir(exist_ok=True)

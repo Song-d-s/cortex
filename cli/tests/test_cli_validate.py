@@ -63,6 +63,15 @@ class GoldenTests(unittest.TestCase):
 
 
 class RootsTests(unittest.TestCase):
+    def test_an_integer_too_long_to_parse_names_the_file(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "cortex.toml").write_text("version = " + "9" * 5000, encoding="utf-8")
+            proc = harness.run("validate", cwd=root)
+        self.assertEqual(proc.returncode, 2)
+        self.assertIn(b"cortex validate: cortex.toml: ", proc.stderr)
+        self.assertNotIn(b"Traceback", proc.stderr)
+
     def test_this_repository_validates_itself(self):
         # The base as its own project (ADR-007 §3.1): its agents/ is the base, never overlays of it.
         proc = harness.run("validate", "--strict", cwd=harness.REPO)

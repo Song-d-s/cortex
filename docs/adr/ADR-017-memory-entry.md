@@ -1,7 +1,7 @@
 # ADR-017 — The memory entry: `cortex mcp`, `cortex search`, and where a search goes
 
-- **Status:** Proposed
-- **Date:** 2026-12-29 (proposed), 2026-12-30 (the choices of §2 decided)
+- **Status:** Accepted
+- **Date:** 2026-12-29 (proposed), 2026-12-30 (the choices of §2 decided, then accepted after one review)
 - **Authors:** Cortex maintainers (initiated by the maintainer, drafted by @Oolon)
 - **Affects:** `core/cortex_core/` (the `memory` keys, the resolution of a project's sources), `cli/cortex_cli/` (`mcp`, `server`, `search`, `config`, `init`), `memory/` (its sources read from the core, `cortex-memory start`), `docs/`
 - **Relates to:** [ADR-007](ADR-007-cortex-core.md) §3.3 (the core, standard library only) · [ADR-008](ADR-008-cortex-binary.md) (the binary) · [ADR-013](ADR-013-configuration-cascade.md) §3.1 to §3.7 (the tiers, the lock) · [ADR-014](ADR-014-ide-modes.md) §3.5 (an entry Cortex owns in a tool's settings) · [ADR-016](ADR-016-memory-engine.md) §3.8 (the service) · [#431](https://github.com/xod-labs/cortex/issues/431)
