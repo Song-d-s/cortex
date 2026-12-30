@@ -63,7 +63,7 @@ IDE ── stdio ── cortex mcp ─┬─ http, loopback ── cortex-memory
 terminal ── cortex search ──┘└─ https ────────── the team's server
 ```
 
-- **The sources of a project are resolved by the core.** `cortex_memory.sources` finds them today, on the standard library alone: what resolves them moves to `cortex_core.sources`, and the component and the binary both call it. The core supports Python 3.9, which reads no TOML, and starts no program: its caller gives it the function that parses a file and the one that asks git — the binary's own, with 1.11.1's guards. What reads and splits files stays in the component.
+- **The sources of a project are resolved by the core.** `cortex_memory.sources` finds them today, on the standard library alone: what resolves them moves to `cortex_core.sources`, and the component and the binary both call it. The core starts no program: its caller gives it the function that asks git — the binary's own, with 1.11.1's guards. What reads and splits files stays in the component.
 - **The local service** is joined through `service.json`, as every command of the component does. When none answers, the binary runs `cortex-memory start`, a new command that starts the service or joins it, then returns.
 - **The component is found, never installed.** `cortex-memory` is looked for on `PATH`, by its whole path, then in the folders `uv tool` and `pipx` install to: an IDE's `PATH` often lacks them. Not found, the tool's answer names the install command. A server alone needs no component.
 - **Versions.** The binary knows the range of API versions it speaks. A service or a server outside it is refused, naming which side to update.
@@ -172,7 +172,7 @@ Execution order **1 → 2 → 3 → 4**, in one release, 1.13.0, after the engin
 §3.1's first point, §3.2.
 
 - the component's tests on sources pass unchanged on the core's resolution, on the three systems
-- the core starts no program, and its tests pass on Python 3.9
+- the core starts no program: a test in `core/tests/test_boundaries.py` refuses one that would
 - `cortex config` gives each `memory` key, its origin and its lock; a key in a tier that does not take it is refused, naming the file
 - without a `[memory]` table, `cortex config` prints what it printed, but for the new keys' defaults
 
