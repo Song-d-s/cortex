@@ -544,7 +544,7 @@ The text above was silent on the points below.
 
 - **A model's id is known before it loads**, from the settings: its collection too, and so which sources it already holds.
 - **The previous model answers while the new one loads.** The 30 seconds, then `503`, are for a search that nothing else can answer. A new model that failed to load refuses the search, with its reason: answering with the old one would hide it.
-- **The previous model loads at the first search that needs it**, within that search's five seconds. Past them, its sources do not answer that time: each has a row in `indexing`, with `answers` false, no `done`, and the reason as its `error`. One that cannot load holds back no other source, and `status` warns of it.
+- **The previous model loads at the first search that needs it**, which waits for it 30 seconds, as for any model: started cold, a service loads both at once. Past them, its sources do not answer that time: each has a row in `indexing`, with `answers` false, no `done`, and the reason as its `error`. One that cannot load holds back no other source, and `status` warns of it.
 - **A source that only an external model holds** has such a row on a server, until it is pushed again. Locally it is being read, and its row says so.
 - **Two lists merge one hit each in turn**, the wanted model's first.
 - **A rebuild takes a source off its own collection only**: the previous model answers during it.

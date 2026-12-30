@@ -603,15 +603,15 @@ class Engine:
         began = time.monotonic()
         wired = [wire_source(raw) for raw in sources]
         others = self._others(wired)
-        if not others or self.wanted.ready.wait(REFRESH_WAIT):   # else what another model holds answers meanwhile
-            self.require()
+        for model in others:                                     # started with the wanted one: both load at once
+            model.ready.wait(max(0.0, began + MODEL_WAIT - time.monotonic()))
+        if not others or self.wanted.ready.wait(max(0.0, began + REFRESH_WAIT - time.monotonic())):
+            self.require()                                       # else what the others hold answers meanwhile
         deadline = max(began + REFRESH_WAIT, time.monotonic() + REFRESH_LEAST)
         reads = [self._reread(*row, raw.get("docs")) for row, raw in zip(wired, sources)]
         for reading in filter(None, reads):
             if reading.ended.wait(max(0.0, deadline - time.monotonic())) and reading.failure:
                 raise reading.failure
-        for model in others:
-            model.ready.wait(max(0.0, deadline - time.monotonic()))
         indexing, holdings = self._indexing(wired)
         asked: Dict[str, Dict[Tuple[str, str], Tuple[Source, str, str]]] = {}      # each source, of one collection
         for given, role, alias in wired:

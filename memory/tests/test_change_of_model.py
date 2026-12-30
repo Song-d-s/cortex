@@ -160,7 +160,7 @@ class LocalTest(ChangeCase):
             gate.wait(20)
             raise EmbedderError("its files are gone")
         self.addCleanup(gate.set)
-        with mock.patch.object(engine_module, "build_embedder", side_effect=built):
+        with mock.patch.multiple(engine_module, build_embedder=built, MODEL_WAIT=0.2):
             models, reading = self.found(changed, rules, slow)
             self.assertEqual((models, reading["slow"]["answers"]), ({"rules": {SECOND}}, False))
             self.assertIn(f"{FIRST} is loading", reading["slow"]["error"])
@@ -293,11 +293,11 @@ class ServerTest(ChangeCase):
                          [("rules", "main", SECOND, 1, "c1"), ("slow", "develop", FIRST, 5, "c1")])
         self.assertIn("1 source still answers from it, not pushed again", data["warnings"][0])
 
-    def test_the_first_search_waits_for_the_previous_model(self):
+    def test_the_first_search_waits_for_the_previous_model_longer_than_for_a_read(self):
         self.pushed(self.service(server=True), "slow", guide(5))
         changed = self.service(64, server=True)
         with mock.patch.object(engine_module, "build_embedder",
-                               side_effect=lambda settings: time.sleep(0.2) or build_embedder(settings)):
+                               side_effect=lambda settings: time.sleep(1) or build_embedder(settings)):
             self.assertEqual(self.found(changed, {"id": "slow"}), ({"slow": {FIRST}}, {}))
 
     def test_a_source_that_only_an_external_model_holds_is_named(self):
