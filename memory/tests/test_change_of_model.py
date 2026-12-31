@@ -1,6 +1,8 @@
 """A change of model (ADR-016 §9, 2026-12-29, phase 2): each source is answered by the model that holds it
 whole, the wanted one first, and never by an external model in place of another."""
 
+import contextlib
+import io
 import json
 import threading
 import time
@@ -12,7 +14,7 @@ from support import wait_until, write
 from test_background import RULES, EngineCase, Gated, guide
 
 from cortex_core.vectors import InMemoryVectorStore
-from cortex_memory import engine as engine_module
+from cortex_memory import cli, engine as engine_module
 from cortex_memory.cli import reading_lines
 from cortex_memory.embedders import EmbedderError
 from cortex_memory.engine import Engine, build_embedder, model_id, settings_of
@@ -313,7 +315,12 @@ class ServerTest(ChangeCase):
         self.assertEqual(reading_lines(reading.values()),
                          ["does not answer: slow: it was not pushed again since the change of model"])
         (row,) = changed.status()["sources"]
-        self.assertEqual((row["id"], row["ref"], row["model"], row["docs"]), ("slow", "main", "", 0))
+        self.assertEqual((row["id"], row["ref"], row["model"], row["docs"], row["commit"]), ("slow", "main", "", 0, "c1"))
+        said = io.StringIO()
+        with mock.patch.multiple(cli, connect=lambda _: mock.Mock(request=lambda *_, **__: changed.status()),
+                                 _sources=lambda *_: []), contextlib.redirect_stdout(said):
+            cli.cmd_status(changed.settings, mock.Mock(json=False))
+        self.assertIn("not pushed again since the change of model: no model here answers for it", said.getvalue())
 
 
 del EngineCase, ChangeCase                                    # bases, with no test of their own

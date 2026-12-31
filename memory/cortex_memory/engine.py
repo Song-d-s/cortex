@@ -712,7 +712,9 @@ class Engine:
             for cls in CLASSES:
                 row[cls] = self.store.count(collection or self.collection, Filter((
                     Match("source", source.id), Match("ref", source.ref), Match("class", cls))))
-            found = holdings.get(collection, {}).get(self._key(source)) if self.server else self._recorded(source)
+            records = [rows[self._key(source)] for name, rows in holdings.items()
+                       if self._key(source) in rows and collection in ("", name)]          # with no answer, the last push
+            found = max(records, key=lambda row: row["at"], default=None) if self.server else self._recorded(source)
             if found:                                          # else: named here, and never read yet
                 row.update({k: found[k] for k in ("commit", "indexed_at", "skipped") if k in found})
             data["sources"].append(row)
