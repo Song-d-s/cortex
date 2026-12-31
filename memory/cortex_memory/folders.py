@@ -165,14 +165,16 @@ class Folders:
     def close(self) -> None:
         self.rest(0.0)
 
-    def prepare(self, records: Optional[Records] = None, moved=lambda untaken: None) -> None:
+    def prepare(self, records: Optional[Records] = None, *, sparse: bool = True, lost=lambda sources: None,
+                moved=lambda: None) -> None:
         """Copy the collections of 1.11's one folder, each into its own, vectors included: nothing is
         embedded. Each copy is written beside, then renamed: one cut short is started again. The old folder
         goes once every copy is in place and opens, at once: one found beside the copies is 1.11's, which ran
         again since.
 
-        A server gives its ``records``, and is told by ``moved``, before the old folder goes, which sources are
-        to be pushed again. Without them, locally, the copies stay as they are: their sources are read again."""
+        A server gives its ``records``, and whether hybrid search is on. It is told which sources are ``lost``, so
+        to be pushed again, before their text goes, then that everything ``moved``, before the old folder goes.
+        Without records, locally, the copies stay as they are: their sources are read again."""
         for left in self.root.glob(".*.copy"):
             shutil.rmtree(left)
         for left in self.root.glob(".*.gone"):
@@ -181,22 +183,31 @@ class Folders:
             return
         from .qdrant_store import QdrantVectorStore
         old = QdrantVectorStore(path=str(self.root / OLD))
-        untaken: Set[Tuple[str, str]] = set()
         try:
             infos, copied = old.collections(), self.collections()
+            before = {info.name: info.sparse for info in copied}
+            # On in one of the two, off in the other: a collection holds one kind. 1.11's takes the place of the
+            # copy when it is of the kind now set, which a push needs, and when 1.11 recorded something in it.
+            differ = {info.name: info.sparse == sparse and any(records.get(info.name, {}).values())
+                      for info in infos if records is not None and before.get(info.name, info.sparse) != info.sparse}
+            gone = {(name, key[0]) for name, replaced in differ.items() for key, since in records.get(name, {}).items()
+                    if since != replaced}
+            if gone:
+                lost(gone)
             for info in infos:
                 place = self._at(info.name)
-                if place.about() is None:
+                if place.about() is None or differ.get(info.name):
+                    place.close()
                     self._copy(old, info, place.path)
-                elif records is not None:
-                    untaken |= self._take(old, info, records.get(info.name, {}))
+                elif records is not None and info.name not in differ:
+                    self._take(old, info, records.get(info.name, {}))
             for info in copied if records is not None else ():
-                self._keep(info.name, {key for key in records.get(info.name, {}) if (info.name, key[0]) not in untaken})
+                self._keep(info.name, {key for key in records.get(info.name, {}) if (info.name, key[0]) not in gone})
         finally:
             old.close()
         for info in infos:
             self.count(info.name)
-        moved(untaken)
+        moved()
         self._remove(self.root / OLD)
 
     def _remove(self, path: Path) -> None:
@@ -205,20 +216,15 @@ class Folders:
         os.replace(path, gone)
         shutil.rmtree(gone, ignore_errors=True)
 
-    def _take(self, old, info: CollectionInfo, records: Mapping[Tuple[str, str], bool]) -> Set[Tuple[str, str]]:
-        """Each source that 1.11 recorded since the copy, in place of the copy's: it records one once its push
-        is whole. The others stay: 1.11 started from nothing, and may hold a part of them. Gives those it could
-        not take, since hybrid search was on in one of the two and off in the other."""
-        written = [key for key, since in records.items() if since]
-        if self._at(info.name).about()["sparse"] != info.sparse:
-            return {(info.name, source) for source, _ in written}
-        for source, ref in written:
+    def _take(self, old, info: CollectionInfo, records: Mapping[Tuple[str, str], bool]) -> None:
+        """Each source that 1.11 recorded since the copy, in place of the copy's: it records one at the end of
+        its push. The others stay: 1.11 started from nothing, and may hold a part of them."""
+        for source, ref in (key for key, since in records.items() if since):
             where = Filter((Match("source", source), Match("ref", ref)))
             self.delete(info.name, where=where)
             points = iter(old.read(info.name, where))
             while batch := list(islice(points, BATCH)):
                 self.upsert(info.name, batch)
-        return set()
 
     def _keep(self, name: str, keys: Set[Tuple[str, str]]) -> None:
         """Of a copy, the sources recorded, at their ref: 1.11 may have dropped one, or taken it at another."""
@@ -237,6 +243,6 @@ class Folders:
                 raise VectorStoreError(f"{info.name}: its copy does not hold its {info.points} points")
         finally:
             beside.close()
-        if place.is_dir():                                     # left by a creation cut short: it holds nothing
-            shutil.rmtree(place)
+        if place.is_dir():                                     # left by a creation cut short, or replaced
+            self._remove(place)
         os.replace(beside.path, place)

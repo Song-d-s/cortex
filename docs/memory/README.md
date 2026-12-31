@@ -295,6 +295,8 @@ were. Embedded, it finds no index:
   `cortex-memory index --drop-source <id>` for each, then push again.
 
 Updated once more, a server takes each source that was pushed meanwhile, and your machine reads its own again.
+If hybrid search was turned on or off meanwhile, some of a server's sources are to be pushed again: `status`
+names them.
 
 ## Versions
 

@@ -61,6 +61,9 @@ INDEXING = ("`indexing` lists the sources being read now, and those that wait fo
 #: What is said while the index of 1.11 is copied: about a minute for 9,000 points.
 COPYING = "the index of an earlier version is being copied, each model in a folder of its own: nothing is embedded again"
 
+#: Why a source that a server recorded has no text (§9, *after the first review of 1.12.0*).
+LOST = "hybrid search was turned on or off while 1.11 ran again, and its text was not kept: push it again"
+
 
 class Refused(Exception):
     """A request the service refuses: 400, with what to do."""
@@ -260,7 +263,8 @@ class Engine:
                 return
             try:
                 if isinstance(self.store, Folders):
-                    self.store.prepare(*(self._records(), self._moved) if self.server else ())
+                    self.store.prepare(**dict(records=self._records(), sparse=self.settings.sparse != "off", lost=self._lost,
+                                              moved=self._moved) if self.server else {})
                 there = {info.name for info in self.store.collections()}
                 for name in [] if self.server else set(self.holdings()) - there:
                     self._forget(collection=name)
@@ -273,14 +277,22 @@ class Engine:
 
     def _records(self) -> Records:
         """What this server records, for the folder that 1.11 left: a record of 1.11 has no ``at``."""
-        return {name: {(sid, row["ref"]): "at" not in row for sid, row in rows.items()} for name, rows in self.state().items()}
+        return {name: {(sid, row["ref"]): "at" not in row for sid, row in rows.items() if not row.get("lost")}
+                for name, rows in self.state().items()}
 
-    def _moved(self, untaken: Iterable[Tuple[str, str]]) -> None:
-        """Every record is this version's now, but those of the sources to push again."""
+    def _lost(self, sources: Iterable[Tuple[str, str]]) -> None:
+        """Record, by collection, the sources whose text is not kept: they say so until they are pushed again."""
         with self.lock:
             data = self.state()
-            for name, source_id in untaken:
-                data[name].pop(source_id)
+            for name, source_id in sources:
+                row = data[name][source_id]
+                row.update(lost=True, commit="", at=row.get("at", row["indexed_at"]))
+            write_json(self.state_file, data)
+
+    def _moved(self) -> None:
+        """Every record is this version's now."""
+        with self.lock:
+            data = self.state()
             for row in (row for rows in data.values() for row in rows.values()):
                 row.setdefault("at", row["indexed_at"])
             write_json(self.state_file, data)
@@ -407,8 +419,9 @@ class Engine:
             return read_json(self.state_file, {})
 
     def held(self, source_id: str, collection: str) -> Optional[dict]:
-        """On a server, what it records of a source in a collection."""
-        return self.state().get(collection, {}).get(source_id)
+        """On a server, what it records of a source that a collection holds."""
+        row = self.state().get(collection, {}).get(source_id)
+        return None if row and row.get("lost") else row
 
     def _record(self, source: Source, collection: str, commit: str, skipped: dict) -> None:
         with self.lock:
@@ -435,7 +448,7 @@ class Engine:
     def holdings(self) -> Dict[str, Dict[Tuple[str, str], dict]]:
         """By collection, the sources it holds whole: each one's row, its ref and since when, by ``_key``."""
         if self.server:
-            return {name: {(sid, ""): {"at": row["indexed_at"], **row} for sid, row in rows.items()}
+            return {name: {(sid, ""): {"at": row["indexed_at"], **row} for sid, row in rows.items() if not row.get("lost")}
                     for name, rows in self.state().items()}
         with self.lock:
             data = read_json(self.whole_file, {})
@@ -594,6 +607,11 @@ class Engine:
                          "error": self.failed.get(reading.key, "")}
         return rows, holdings
 
+    def _without_text(self) -> Dict[str, Source]:
+        """On a server, by id, the sources whose text a collection did not keep, as they were recorded."""
+        rows = [item for rows in self.state().values() for item in rows.items() if item[1].get("lost")] if self.server else []
+        return {sid: Source(sid, row["kind"], "", row["ref"], row.get("spec_version", "")) for sid, row in rows}
+
     def _recorded(self, source: Source) -> Optional[dict]:
         """What ``checkouts.json`` holds of a checkout: the same in every project that names it."""
         rows = [row for entry in self.state().values() for row in entry["sources"]
@@ -644,10 +662,13 @@ class Engine:
                 raise reading.failure
         indexing, holdings = self._indexing(wired)
         asked: Dict[str, Dict[Tuple[str, str], Tuple[Source, str, str]]] = {}      # each source, of one collection
-        first, away, answering = set(), [], {}
+        first, away, answering, gone = set(), [], {}, self._without_text()
         for source, role, alias, wanted in wired:
-            key, (source, collection) = (*self._key(source), wanted.collection), self._place(source, holdings, wanted)
-            if source is None or not (collection or self.server):
+            key, lost = (*self._key(source), wanted.collection), gone.get(source.id)
+            source, collection = self._place(source, holdings, wanted)
+            if source is None and lost and key not in indexing:
+                source = lost
+            elif source is None or not (collection or self.server):
                 continue                                         # never pushed, or being read: nothing to search
             found = answering[collection] = self._answering(collection, wanted) if collection else None
             if found and found.loaded and not wanted.broken:
@@ -655,7 +676,8 @@ class Engine:
                 first |= {collection} & {wanted.collection}
                 continue
             away += [wanted] if found is wanted or wanted.broken else []
-            why = self._why(wanted) if wanted.broken else \
+            broken = next((model for model in (wanted, found) if model and model.broken), None)
+            why = LOST if source is lost else self._why(broken) if broken else \
                 f"its model {found.id} is {found.state}" if found else "it was not pushed again since the change of model"
             row = indexing.setdefault(key, {
                 "id": source.id, "ref": source.ref, "role": role, "alias": alias, "model": wanted.id, "done": None,
@@ -761,15 +783,17 @@ class Engine:
                     else "`cortex-memory index --drop-stale` drops it"))
         data["warnings"] += [f"{entry.id} did not load, and the sources that only it holds do not answer — {entry.failure}"
                              for entry in list(self.models.values()) if entry is not named and entry.state.startswith("failed")]
-        there = {info.name for info in infos}
+        there, gone = {info.name for info in infos}, self._without_text()
         for source, role, alias, wanted in wired or known:
-            source, collection = self._place(source, holdings, wanted)
-            if source is None:
+            lost, (source, collection) = gone.get(source.id), self._place(source, holdings, wanted)
+            if source is None and not lost:
                 continue                                         # never pushed
-            at = collection or wanted.collection
+            source, at = source or lost, collection or wanted.collection
+            other = self.models.get(self._stand_in(collection)) if collection not in ("", wanted.collection) else None
+            broken = next((model for model in (wanted, other) if model and model.broken), None)
             row = {"id": source.id, "ref": source.ref, "role": role, "alias": alias, "wanted": wanted.id,
-                   "model": self._model_id(collection) if collection and not wanted.broken else "",      # the one that answers
-                   "error": self._why(wanted) if wanted.broken else ""}
+                   "model": self._model_id(collection) if collection and not broken else "",      # the one that answers
+                   "error": LOST if source is lost else self._why(broken) if broken else ""}
             for cls in CLASSES:
                 row[cls] = self.store.count(at, Filter((
                     Match("source", source.id), Match("ref", source.ref), Match("class", cls)))) if at in there else 0

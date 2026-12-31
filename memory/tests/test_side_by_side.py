@@ -258,17 +258,25 @@ class FoldersTest(FolderCase):
         store, collection = self.back_to_1_11()
         records, told = {collection: {("kept", ""): False, ("pushed", ""): True}}, []
         with mock.patch.object(Folders, "upsert", side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
-            store.prepare(records, told.append)                     # cut short: taken again
-        store.prepare(records, lambda untaken: told.append((untaken, (self.base / OLD).exists())))
-        self.assertEqual(told, [(set(), True)], "told before the folder goes")
+            store.prepare(records, lost=told.append)                 # cut short: taken again
+        store.prepare(records, lost=told.append, moved=lambda: told.append((self.base / OLD).exists()))
+        self.assertEqual(told, [True], "told before the folder goes")
         self.assertFalse((self.base / OLD).exists())
         self.assertEqual(self.texts(store, collection), {"kept": 4, "pushed": ["Three people review a change."]})
 
-    def test_what_1_11_wrote_without_hybrid_search_is_to_be_pushed_again(self):
-        store, collection = self.back_to_1_11(sparse=False)
-        told = []
-        store.prepare({collection: {("kept", ""): False, ("pushed", ""): True}}, told.append)
-        self.assertEqual((told, self.texts(store, collection)), ([{(collection, "pushed")}], {"kept": 4}))
+    def test_of_two_kinds_of_collection_the_one_now_set_is_kept(self):
+        for sparse, written, lost, texts in ((True, True, "pushed", {"kept": 4}), (False, True, "kept", {"pushed": 1}),
+                                             (False, False, None, {"kept": 4, "pushed": 2})):
+            with self.subTest(sparse=sparse, written=written):
+                store, collection = self.back_to_1_11(sparse=False)
+                told = []
+                store.prepare({collection: {("kept", ""): False, ("pushed", ""): written}}, sparse=sparse, lost=told.append)
+                self.assertEqual(told, [{(collection, lost)}] if lost else [])
+                found = self.texts(store, collection)
+                self.assertEqual({name: found[name] if name == "kept" else len(found[name]) for name in found}, texts)
+                self.assertEqual([info.sparse for info in store.collections()], [sparse or not written])
+                store.close()
+                shutil.rmtree(self.base)
 
     def test_after_a_way_back_a_machine_keeps_its_copy_and_reads_again(self):
         store, collection = self.back_to_1_11()
@@ -353,6 +361,64 @@ class EngineTest(FolderCase):
             models, texts = self.found(engine, rules, None)
         self.assertEqual((models, len(texts)), ({FIRST}, 2))
         self.assertFalse((self.base / "home/index" / OLD).exists())
+
+    def pushed(self, engine, name, text, commit):
+        given = {"path": "docs/a.md", "heading": ["A"], "occurrence": 0, "cls": "docs", "hash": text, "text": text}
+        task = engine.push({"source": {"id": name, "kind": "git", "ref": "main"}, "commit": commit, "sections": [given],
+                            "expected": engine.sections(name)["commit"]})
+        wait_until(lambda: task.state != "running", step=0.02)
+        self.assertEqual(task.state, "done", task.error)
+
+    def test_hybrid_search_changed_on_the_way_back_loses_no_text_in_silence(self):
+        from cortex_memory.qdrant_store import QdrantVectorStore
+        home, saved, sources = self.base / "home", self.base / "saved", [{"id": "one"}, {"id": "two"}]
+        engine = self.engine(server=True)
+        self.pushed(engine, "one", "First text of one.", "c1")
+        self.pushed(engine, "two", "First text of two.", "c1")
+        engine.close()
+        old = QdrantVectorStore(path=str(home / "index" / OLD))                       # 1.11, with hybrid search off
+        files = {"docs/a.md": "# A\n\nSecond text of two.\n"}
+        Indexer(old, HashEmbedder()).index(Source("two", "git", "", "main"), Tree(files, lambda path, *_: files[path].encode()))
+        old.close()
+        data = json.loads(engine.state_file.read_text())
+        for rows in data.values():
+            del rows["two"]["at"]
+            rows["two"]["commit"] = "c2"
+        engine.state_file.write_text(json.dumps(data))
+        os.replace(home, saved)
+        for sparse, answers, lost in (("off", ("two", "Second text of two."), "one"), ("bm25-fr", ("one", "First text of one."), "two")):
+            for nth in range(1, 20):                                                   # cut before each rename, then not
+                shutil.rmtree(home, ignore_errors=True)
+                shutil.copytree(saved, home)
+                replace, calls = os.replace, []
+
+                def cut(*args):
+                    calls.append(args)
+                    if len(calls) == nth:
+                        raise KeyboardInterrupt
+                    replace(*args)
+                engine = self.engine(server=True, CORTEX_MEMORY_SPARSE=sparse)
+                with mock.patch.object(os, "replace", cut), contextlib.suppress(KeyboardInterrupt):
+                    engine._prepare()
+                engine.store.close()
+                engine = self.engine(server=True, CORTEX_MEMORY_SPARSE=sparse)
+                engine._prepare()
+                with self.subTest(sparse=sparse, nth=nth):
+                    self.assertEqual({row["id"]: (bool(row["model"]), row["docs"], row["error"]) for row in engine.status()["sources"]},
+                                     {answers[0]: (True, 1, ""), lost: (False, 0, engine_module.LOST)})
+                if len(calls) < nth:
+                    break
+                engine.close()
+            self.assertGreater(nth, 4)
+            answer = engine.search("a text", sources)
+            self.assertEqual([(hit["source"], hit["text"]) for hit in answer["hits"]], [answers])
+            self.assertEqual([(row["id"], row["answers"], row["error"]) for row in answer["indexing"]], [(lost, False, engine_module.LOST)])
+            self.assertEqual(engine.sections(lost)["held"], False)
+            self.pushed(engine, lost, "Third text.", "c3")
+            answer = engine.search("a text", sources)
+            self.assertEqual(({hit["source"] for hit in answer["hits"]}, answer["indexing"]), ({"one", "two"}, []))
+            self.assertEqual({row["error"] for row in engine.status()["sources"]}, {""})
+            engine.close()
 
     def test_an_index_being_copied_is_said_and_one_that_does_not_open_too(self):
         rules, engine, copied = self.source("rules", RULES), self.engine(), threading.Event()
