@@ -641,24 +641,27 @@ class Engine:
         return {"hits": hits[:limit], "indexing": list(indexing.values())}
 
     def _await(self, sources: Sequence[Tuple[Source, str, str, Model]], began: float) -> None:
-        """Load what the sources answer from, and wait for it: 30 seconds, or 5 for a model whose sources
-        another answers for meanwhile. Locally, a model that did not load refuses the search: it is the one
-        the call named. On a server, it holds back no source of another."""
+        """Load what the sources answer from, and wait for it: 30 seconds, or 5 for a model that no source
+        waits for but one that another answers for meanwhile, or that was never read. Locally, a model that
+        failed refuses the search, since the call named it; one that still loads, when no other answers. On a
+        server, it holds back no source of another."""
         for _, _, _, model in sources:
             model.start()
         self._opened()
-        holdings, others, alone = self.holdings(), set(), set()
+        holdings, others, alone, unread = self.holdings(), set(), set(), set()
         for source, _, _, model in sources:
             held, collection = self._place(source, holdings, model)
             if collection and collection != model.collection:
                 others.add(self._answering(collection, model).start())
             elif held is not None:                              # else never pushed: nothing waits for it
-                alone.add(model)
+                (alone if collection else unread).add(model)
+        if not others:
+            alone |= unread
         for model in others:                                    # started with the wanted ones: they load side by side
             model.wait(began + MODEL_WAIT - time.monotonic())
         for model in {model for *_, model in sources}:
             model.wait(began + (MODEL_WAIT if model in alone else REFRESH_WAIT) - time.monotonic())
-            if not self.server and (model in alone or model.state != "loading"):
+            if not self.server and (not others or model.state != "loading"):
                 self._refuse(model)
 
     @staticmethod

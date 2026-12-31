@@ -164,6 +164,38 @@ class LocalTest(ChangeCase):
             with self.assertRaisesRegex(EmbedderError, "no network"):
                 self.found(changed, slow)
 
+    def test_a_source_never_read_holds_back_none_that_the_previous_model_answers_for(self):
+        slow, new = self.source("slow", guide(5)), self.source("new", RULES)
+        self.index(slow, engine=self.service())
+        changed, arrived = self.service(64, load_it=False), threading.Event()
+        self.addCleanup(arrived.set)
+
+        def late(model, settings):
+            if model.window == 64:
+                arrived.wait(20)
+            return built(model, settings)
+        with mock.patch.multiple(engine_module, build_embedder=late, MODEL_WAIT=8.0, REFRESH_WAIT=0.2):
+            changed.load()
+            began = time.monotonic()
+            models, reading = self.found(changed, slow, new)
+            self.assertLess(time.monotonic() - began, 6, "it waits for no model that only the new source needs")
+            self.assertEqual((models, reading["new"]["answers"]), ({"slow": {FIRST}}, False))
+            with mock.patch.object(engine_module, "MODEL_WAIT", 0.2), self.assertRaisesRegex(engine_module.Loading, "still loading"):
+                self.found(changed, new)
+            arrived.set()
+            wait_until(lambda: not changed.working, step=0.01)
+
+    def test_a_model_is_waited_for_when_it_holds_a_source_though_another_answers_for_the_rest(self):
+        rules, slow = self.source("rules", RULES), self.source("slow", guide(5))
+        self.index(slow, engine=self.service())
+        self.index(rules, engine=self.service(64))
+        again = self.service(64, load_it=False)
+        with mock.patch.object(engine_module, "build_embedder", side_effect=lambda model, settings: (
+                time.sleep(1.5 * (model.window == 64)), built(model, settings))[1]), \
+                mock.patch.object(engine_module, "REFRESH_WAIT", 0.2):
+            self.assertIn("rules", self.found(again, rules, slow, query="a merge is a release")[0])
+        wait_until(lambda: not again.working, step=0.01)
+
     def test_a_previous_model_that_does_not_load_holds_back_no_other_source_and_is_told(self):
         rules, slow = self.source("rules", RULES), self.source("slow", guide(5))
         self.index(slow, engine=self.service())
