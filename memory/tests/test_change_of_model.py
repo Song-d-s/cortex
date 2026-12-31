@@ -95,11 +95,11 @@ class LocalTest(ChangeCase):
 
     def test_of_several_models_the_one_that_read_the_source_whole_last_answers(self):
         slow = self.source("slow", guide(5))
-        for day, window in ((1, 128), (3, 96), (2, 80)):
+        for day, window in ((3, 128), (2, 96), (1, 80)):
             with mock.patch.object(engine_module, "now", return_value=f"2026-01-0{day}T00:00:00+00:00"):
                 self.index(slow, engine=self.service(window))
         changed = self.service(64, embedder=self.gated())
-        self.assertEqual(self.found(changed, slow)[0], {"slow": {"test:hashed-trigrams-64-w96"}})
+        self.assertEqual(self.found(changed, slow)[0], {"slow": {FIRST}}, "by its date: neither the last name nor the last read here")
 
     def test_lists_of_two_models_merge_by_rank(self):
         rules, slow = self.source("rules", guide(6, "rule")), self.source("slow", guide(6))
