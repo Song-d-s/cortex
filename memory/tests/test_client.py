@@ -230,6 +230,22 @@ class CommandTest(ServerCase):
         self.assertEqual((code, err), (1, "cortex-memory: git cannot list the files of /x\n"))
 
 
+class OlderServerTest(ServerCase):
+    def test_status_shows_a_server_of_1_11(self):
+        row = {"id": "github.com/example/api", "ref": "main", "role": "", "alias": "", "cascade": 1, "docs": 2,
+               "commit": "c" * 40, "indexed_at": "2026-12-29T00:00:00+00:00", "skipped": {}}
+        server = self.server(body=json.dumps({
+            "version": "0.1.2", "api": 1, "instance": "x", "mode": "server", "model": "m", "model_state": "ready",
+            "sparse": "bm25-fr", "tasks": [], "collections": [{"name": "c", "model": "m", "points": 3, "current": True}],
+            "sources": [row], "warnings": [], "disk": {"index": 1000, "models": 1000}}).encode())
+        said = io.StringIO()
+        with mock.patch.dict(os.environ, {"CORTEX_MEMORY_URL": server.url, "CORTEX_MEMORY_TOKEN": "read"}), \
+                mock.patch.object(cli, "_sources", return_value=[]), redirect_stdout(said), redirect_stderr(said):
+            self.assertEqual(cli.main(["status"]), 0, said.getvalue())
+        self.assertIn("main: 1 cascade, 2 docs, at cccccccccccc, indexed 2026-12-29", said.getvalue())
+        self.assertNotIn("change of model", said.getvalue())
+
+
 class StopTest(unittest.TestCase):
     def test_it_returns_once_the_service_left_and_says_when_it_does_not(self):
         record = {"pid": 4242, "instance": "one"}

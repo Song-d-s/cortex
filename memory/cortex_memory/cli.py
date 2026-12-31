@@ -230,7 +230,7 @@ def cmd_status(settings, args) -> int:
     if service:
         echo(f"  service: process {service['pid']} at {client.base}, since {service['started']}; data in {service['home']}")
     echo(f"  on disk: index {_size(disk['index'])}, models {_size(disk['models'])}")
-    for m in data["models"]:
+    for m in data.get("models", []):                            # a server not updated yet says less, here and below
         size = "" if m["resident"] is None else f", {_size(m['resident'])}"
         echo(f"  model in memory: {m['model']} ({m['state']}{size}, unused for {m['unused']} s)")
     for c in data["collections"]:
@@ -240,7 +240,7 @@ def cmd_status(settings, args) -> int:
         echo(f"  {s['id']} [{role or '—'}] {s['ref'] or 'spec'}: {s['cascade']} cascade, {s['docs']} docs"
              + (f", at {s['commit'][:12]}" if s.get("commit") else "")
              + (f", indexed {s['indexed_at']}" if s.get("indexed_at") else ", not indexed yet"))
-        if s["model"] != s["wanted"] and s.get("indexed_at"):
+        if s.get("model") != s.get("wanted") and s.get("indexed_at"):
             echo(f"    not {'pushed' if data['mode'] == 'server' else 'read'} again since the change of model: "
                  + (f"{s['model']} answers for it" if s["model"] else "no model here answers for it"))
         if s.get("skipped", {}).get("count"):
