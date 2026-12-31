@@ -123,7 +123,7 @@ class WorkerTest(unittest.TestCase):
         wait_until(lambda: not alive(worker) or ended(worker), timeout=10)
 
 
-real = subprocess.Popen
+real, built = subprocess.Popen, engine_module.build_embedder
 
 
 def ended(pid: int) -> bool:
@@ -205,6 +205,31 @@ class FoldersTest(FolderCase):
         self.assertEqual({name: self.points(store, name) for name in before}, before)
         store.prepare()
         self.assertEqual(len(store.collections()), 2, "done once")
+
+    def test_the_folder_of_1_11_stays_until_every_copy_is_whole_and_opens(self):
+        from cortex_memory.qdrant_store import QdrantVectorStore
+        before, store = self.old(), Folders(self.base)
+        self.addCleanup(store.close)
+        for target, name, wrong, why in ((QdrantVectorStore, "upsert", lambda *_: None, "does not hold its"),
+                                         (Folders, "count", mock.Mock(side_effect=OSError("no copy opens")), "no copy opens")):
+            with self.subTest(name), mock.patch.object(target, name, wrong), self.assertRaisesRegex(Exception, why):
+                store.prepare()
+            self.assertTrue((self.base / OLD).is_dir())
+        store.prepare()
+        self.assertEqual({name: self.points(store, name) for name in before}, before)
+
+    def test_no_call_of_another_thread_comes_between_those_made_together(self):
+        store = Folders(self.base)
+        self.addCleanup(store.close)
+        name, counted = self.filled(store, 64, RULES).collection, []
+        other = threading.Thread(target=lambda: counted.append(store.count(name)))
+        with store.together(name):
+            other.start()
+            other.join(0.5)
+            self.assertEqual(counted, [])
+            store.delete(name, where=Filter((Match("class", "docs"),)))
+        other.join(10)
+        self.assertEqual(counted, [0])
 
     def test_what_1_11_wrote_after_a_way_back_is_taken_and_the_rest_is_kept(self):
         from cortex_memory.qdrant_store import QdrantVectorStore
@@ -379,12 +404,22 @@ class EngineTest(FolderCase):
 
     def test_one_that_failed_is_tried_again(self):
         rules, engine = self.source("rules", RULES), self.engine()
-        with mock.patch.object(engine_module, "build_embedder", side_effect=EmbedderError("no network")), \
-                self.assertRaisesRegex(EmbedderError, "no network"):
-            self.found(engine, rules, None)
-        with mock.patch("cortex_memory.models.RETRY", 0.0):
-            engine.default._again = 0.0
+        with mock.patch("cortex_memory.models.RETRY", 0.5):
+            with mock.patch.object(engine_module, "build_embedder", side_effect=EmbedderError("no network")) as built:
+                for _ in range(2):
+                    with self.assertRaisesRegex(EmbedderError, "no network"):
+                        self.found(engine, rules, None)
+                self.assertEqual(built.call_count, 1, "not at once")
+            time.sleep(0.6)
             self.assertEqual(self.found(engine, rules, None)[0], {FIRST})
+
+    def test_one_whose_collection_does_not_open_leaves_no_process(self):
+        rules, engine, started = self.source("rules", RULES), self.engine(), []
+        with mock.patch.object(Indexer, "ensure", side_effect=OSError("no space left")), \
+                mock.patch.object(engine_module, "build_embedder", side_effect=lambda *given: started.append(built(*given)) or started[-1]), \
+                self.assertRaisesRegex(EmbedderError, "no space left"):
+            self.found(engine, rules, None)
+        self.assertIsNotNone(started[0][0]._process.poll())
 
     def test_two_models_read_one_source_side_by_side(self):
         engine, slow = self.engine(), self.source("slow", guide(30))
@@ -505,6 +540,12 @@ class KeyTest(FolderCase):
     """A key that a call gives reaches the endpoint, and is in no file, no log and no answer."""
 
     def test_it_is_written_nowhere(self):
+        self.written_nowhere(False)
+
+    def test_nor_when_the_command_that_starts_the_service_names_it(self):
+        self.written_nowhere(True)
+
+    def written_nowhere(self, with_its_key):
         endpoint = HTTPServer(("127.0.0.1", 0), Listening)
         endpoint.received, endpoint.keys = [], []
         threading.Thread(target=endpoint.serve_forever, daemon=True).start()
@@ -520,7 +561,7 @@ class KeyTest(FolderCase):
         def run(env, *args):
             done = subprocess.run(command(*args), cwd=project, env=env, capture_output=True, text=True, timeout=120)
             return done.returncode, done.stdout + done.stderr
-        said = [run(plain, "status")]                             # it starts the service, which never sees the variable
+        said = [run(given if with_its_key else plain, "status")]    # it starts the service, which may never see the variable
         self.addCleanup(lambda: stop(json.loads((home / "service.json").read_text())["pid"]))
         said += [run(given, "index"), run(given, "search", "service", "--json"), run(given, "status", "--json")]
         self.assertEqual([code for code, _ in said], [0, 0, 0, 0], said)

@@ -246,6 +246,14 @@ class OlderServerTest(ServerCase):
         self.assertNotIn("change of model", said.getvalue())
 
 
+class RetireTest(unittest.TestCase):
+    def test_an_older_service_is_waited_for_until_it_left_the_store(self):
+        with mock.patch.object(client_module, "stop", return_value=True), redirect_stderr(io.StringIO()), \
+                mock.patch.object(client_module, "_alive", side_effect=[True, True, False]) as alive:
+            client_module._retire(load({}), {"pid": 7, "version": "0.1.2"})
+        self.assertEqual(alive.call_count, 3)
+
+
 class StopTest(unittest.TestCase):
     def test_it_returns_once_the_service_left_and_says_when_it_does_not(self):
         record = {"pid": 4242, "instance": "one"}
@@ -290,13 +298,13 @@ class RelayTest(unittest.TestCase):
         self.assertEqual(self.ask("", gone, {"model": "m"}), ({"model": "m"}, 2, 2))
         self.assertEqual(self.ask("", slow), ("too slow", 1, 1))
         self.assertEqual(self.ask("", ClientError(400, "refused")), ("refused", 1, 1))
+        self.assertEqual(self.ask("https://memory.example", gone), ("no answer", 1, 1))
 
     def test_one_that_sends_a_key_finds_the_service_again_before_each_call(self):
         external = {"CORTEX_MEMORY_EMBEDDER": "openai-compatible", "CORTEX_MEMORY_EMBEDDER_URL": "https://e.example.test/v1",
                     "CORTEX_MEMORY_EMBEDDER_MODEL": "m", "CORTEX_MEMORY_EMBEDDER_KEY_ENV": "OURS"}
         with mock.patch.dict(os.environ, {"OURS": "sk-SECRET"}):
             self.assertEqual(self.ask("", {"model": "m"}, **external), ({"model": "m"}, 2, 1))
-        self.assertEqual(self.ask("https://memory.example", gone), ("no answer", 1, 1))
 
 
 if __name__ == "__main__":
