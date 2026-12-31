@@ -86,6 +86,7 @@ class Client:
         self.token = token
         self.index_token = index_token or token
         self.server = server
+        self.record: Dict[str, Any] = {}     # of a local service, what names it: its instance, its process
         try:
             self._opener = opener(self.base)
         except ValueError:                                       # an IPv6 address left open
@@ -151,6 +152,8 @@ def _alive(pid: int) -> bool:
             return False
         ctypes.windll.kernel32.CloseHandle(handle)
         return True
+    with contextlib.suppress(ChildProcessError):
+        os.waitpid(pid, os.WNOHANG)              # one that this process started, and that ended, is there until then
     try:
         os.kill(pid, 0)
     except ProcessLookupError:
@@ -163,6 +166,7 @@ def _alive(pid: int) -> bool:
 def _answers(record: Dict[str, Any]) -> Optional[Client]:
     """The record's service, once it answered for it; a ``ClientError`` when it is there, but slow."""
     client = Client(f"http://127.0.0.1:{record.get('port')}", str(record.get("token", "")))
+    client.record = record
     try:
         status = client.request("GET", "/v1/status?brief=1", timeout=PING_TIMEOUT)
     except ClientError as error:
@@ -171,6 +175,23 @@ def _answers(record: Dict[str, Any]) -> Optional[Client]:
                                        f"{PING_TIMEOUT:.0f} seconds: try again, or stop that process") from None
         return None
     return client if status.get("instance") == record.get("instance") else None
+
+
+def found_again(settings: Settings, client: Client, *, key: bool = False) -> Client:
+    """The service that ``client`` joined, once it answered for itself. One that is gone is joined, or started,
+    again; one that runs is kept, whatever its version, and slow, is given all but a ``key``."""
+    if settings.url:
+        return client
+    current = _record(settings) or {}            # a service that stops takes its record with it
+    if current.get("instance") == client.record.get("instance") and _alive(int(client.record.get("pid", 0))):
+        try:
+            if _answers(client.record) is not None:
+                return client
+        except ClientError:
+            if key:
+                raise
+            return client
+    return connect(settings)
 
 
 def _join(settings: Settings, *, locked: bool) -> Optional[Client]:

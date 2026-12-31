@@ -127,8 +127,9 @@ cortex-memory index
 
 - **Set the variable where every command of the project reads it**, your IDE included. A command, or an
   IDE's relay, that does not see it names the default local model: the project is then read with that one,
-  and nothing answers until it is. Where a program sees no variable, `cortex-memory mcp` takes the same
-  settings as flags, and `CORTEX_MEMORY_EMBEDDER_KEY_FILE` names the key's file.
+  and until it is, only a previous local model answers. Where a program sees no variable, give the settings as
+  flags, before the command: `cortex-memory --embedder-model <model> mcp`. `CORTEX_MEMORY_EMBEDDER_KEY_FILE`, or
+  `--embedder-key-file`, names the key's file; a relay reads it at each call.
 - **Each project may have its own model.** Every command names its model to the service, which holds
   several side by side. A source that two projects read with two models, often the spec, is embedded once
   for each.
@@ -288,7 +289,8 @@ searched. Sending some layers to the server and others to the local service is #
    once every copy is in place, so the disk holds both for that time.
 4. **`--drop-stale` keeps every collection** whose sources were not read again since the update.
 
-**To go back to 1.11**, stop the service and install 1.11. On a qdrant server, it finds its collections as they
+**To go back to 1.11**, close your IDEs first, since a relay left open on 1.12 would start 1.12 again. Then run
+`cortex-memory stop`, and install `xodlabs-cortex-memory==0.1.2`. On a qdrant server, it finds its collections as they
 were. Embedded, it finds no index:
 - on your machine, it reads the sources again at the next `cortex-memory index`;
 - on a server, its record still says that each source is up to date: run
