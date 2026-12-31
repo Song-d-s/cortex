@@ -34,7 +34,7 @@ class Model:
     def __init__(self, wanted: ModelSettings, load: Callable[["Model"], Indexer]):
         self.wanted, self.id = wanted, wanted.id
         self.collection = collection_name(self.id)
-        self.failure = ""
+        self.failure = ""                               # why it last failed to load; kept while it is tried again
         self.used = time.monotonic()
         self._load = load
         self._changed = threading.Condition()
@@ -51,6 +51,11 @@ class Model:
     def loaded(self) -> bool:
         return self._state == "ready"
 
+    @property
+    def broken(self) -> bool:
+        """It failed, and did not load since: no other model answers in its place, which would hide it."""
+        return bool(self.failure) and not self.loaded
+
     def start(self) -> "Model":
         """Load it, unless it is there, or on its way."""
         with self._changed:
@@ -64,6 +69,7 @@ class Model:
     def _run(self) -> None:
         try:
             indexer, state = self._load(self), "ready"
+            self.failure = ""
         except Exception as error:                      # the reason goes to who asks, and to status
             indexer, state, self.failure = None, "failed", f"{type(error).__name__}: {error}"
         with self._changed:

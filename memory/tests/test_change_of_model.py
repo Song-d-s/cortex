@@ -344,6 +344,39 @@ class ServerTest(ChangeCase):
                          [("rules", "main", SECOND, 1, "c1"), ("slow", "develop", FIRST, 5, "c1")])
         self.assertEqual((data["sources"][1]["wanted"], data["warnings"]), (SECOND, []))
 
+    def test_a_new_model_that_failed_is_told_and_the_previous_one_does_not_stand_in(self):
+        write(self.base, {"models.toml": '[[model]]\nsources = ["rules"]\nembedder = "testing"\nwindow = 32\n'})
+        extra = {"CORTEX_MEMORY_SOURCE_MODELS": str(self.base / "models.toml")}
+        before = self.service(server=True, **extra)
+        self.pushed(before, "rules", RULES)
+        self.pushed(before, "slow", guide(5))
+        changed, fails = self.service(64, server=True, load_it=False, **extra), threading.Event()
+        rules, slow = {"id": "rules"}, {"id": "slow"}
+        self.addCleanup(fails.set)
+
+        def gone(model, settings):
+            if model.window == 64:
+                fails.wait(20)
+                raise EmbedderError("its files are gone")
+            return built(model, settings)
+
+        def ended():
+            fails.set()
+            wait_until(lambda: changed.default.state != "loading", step=0.01)
+        with mock.patch.multiple(engine_module, build_embedder=gone, REFRESH_WAIT=0.2), mock.patch("cortex_memory.models.RETRY", 0.0):
+            self.assertEqual(self.found(changed, slow)[0], {"slow": {FIRST}}, "while it loads")
+            ended()
+            fails.clear()                                      # tried again, and slow to fail: that hides nothing
+            models, reading = self.found(changed, rules, slow, query="a merge is a release")
+            self.assertEqual((list(models), reading["slow"]["answers"]), (["rules"], False))
+            self.assertIn("its files are gone", reading["slow"]["error"])
+            with self.assertRaisesRegex(EmbedderError, "its files are gone"):
+                self.found(changed, slow)
+            self.assertEqual({row["id"]: bool(row["model"]) for row in changed.status()["sources"]}, {"rules": True, "slow": False})
+            ended()
+        changed.default._again = 0.0
+        self.assertEqual(self.found(changed, slow)[0], {"slow": {FIRST}}, "it loads: the source waits for its next push")
+
     def test_the_first_search_waits_for_the_previous_model_longer_than_for_a_read(self):
         self.pushed(self.service(server=True), "slow", guide(5))
         changed = self.service(64, server=True)

@@ -341,7 +341,7 @@ class Engine:
     @staticmethod
     def _refuse(model: Model) -> None:
         """Raise why ``model`` cannot answer, when it cannot."""
-        if model.state == "loading":
+        if model.state == "loading" and not model.failure:
             raise Loading(f"the model {model.id} is still loading: the first time, it is downloaded, which takes "
                           "minutes — ask again once `cortex-memory status` says it is ready")
         if not model.loaded:
@@ -622,12 +622,13 @@ class Engine:
             if source is None or not (collection or self.server):
                 continue                                         # never pushed, or being read: nothing to search
             found = answering[collection] = self._answering(collection, wanted) if collection else None
-            if found and found.loaded:
+            if found and found.loaded and not wanted.broken:
                 asked.setdefault(collection, {})[source.id, source.ref] = (source, role, alias)
                 first |= {collection} & {wanted.collection}
                 continue
-            away += [wanted] if found is wanted else []
-            why = f"its model {found.id} is {found.state}" if found else "it was not pushed again since the change of model"
+            away += [wanted] if found is wanted or wanted.broken else []
+            why = f"its model {wanted.id} failed to load — {wanted.failure}" if wanted.broken else \
+                f"its model {found.id} is {found.state}" if found else "it was not pushed again since the change of model"
             row = indexing.setdefault(key, {
                 "id": source.id, "ref": source.ref, "role": role, "alias": alias, "model": wanted.id, "done": None,
                 "total": None, "seconds_left": None, "error": ""})
@@ -644,7 +645,7 @@ class Engine:
         """Load what the sources answer from, and wait for it: 30 seconds, or 5 for a model that no source
         waits for but one that another answers for meanwhile, or that was never read. Locally, a model that
         failed refuses the search, since the call named it; one that still loads, when no other answers. On a
-        server, it holds back no source of another."""
+        server, it holds back only the sources that are to be read with it."""
         for _, _, _, model in sources:
             model.start()
         self._opened()
@@ -661,7 +662,7 @@ class Engine:
             model.wait(began + MODEL_WAIT - time.monotonic())
         for model in {model for *_, model in sources}:
             model.wait(began + (MODEL_WAIT if model in alone else REFRESH_WAIT) - time.monotonic())
-            if not self.server and (not others or model.state != "loading"):
+            if not self.server and (not others or model.broken):
                 self._refuse(model)
 
     @staticmethod
@@ -739,7 +740,7 @@ class Engine:
                 continue                                         # never pushed
             at = collection or wanted.collection
             row = {"id": source.id, "ref": source.ref, "role": role, "alias": alias, "wanted": wanted.id,
-                   "model": self._model_id(collection) if collection else ""}         # the one that answers
+                   "model": self._model_id(collection) if collection and not wanted.broken else ""}   # the one that answers
             for cls in CLASSES:
                 row[cls] = self.store.count(at, Filter((
                     Match("source", source.id), Match("ref", source.ref), Match("class", cls)))) if at in there else 0
