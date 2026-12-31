@@ -16,12 +16,13 @@ import os
 import shutil
 import threading
 import time
+import uuid
 from contextlib import contextmanager
 from itertools import islice
 from pathlib import Path
 from typing import Dict, Iterator, List, Optional
 
-from cortex_core.vectors import CollectionInfo, VectorStoreError
+from cortex_core.vectors import CollectionInfo, Filter, Match, VectorStoreError
 
 ABOUT = "collection.json"
 OLD = "qdrant"                            # 1.11's one folder, for every collection
@@ -162,9 +163,12 @@ class Folders:
     def prepare(self) -> None:
         """Copy the collections of 1.11's one folder, each into its own, vectors included: nothing is
         embedded. Each copy is written beside, then renamed: one cut short is started again. The old folder
-        goes once every copy is in place and opens."""
+        goes once every copy is in place and opens, at once: one found beside the copies is 1.11's, which ran
+        again since."""
         for left in self.root.glob(".*.copy"):
             shutil.rmtree(left)
+        for left in self.root.glob(".*.gone"):
+            shutil.rmtree(left, ignore_errors=True)
         if not (self.root / OLD).is_dir():
             return
         from .qdrant_store import QdrantVectorStore
@@ -175,11 +179,29 @@ class Folders:
                 place = self._at(info.name)
                 if place.about() is None:
                     self._copy(old, info, place.path)
+                else:
+                    self._take(old, info)
         finally:
             old.close()
         for info in infos:
             self.count(info.name)
-        shutil.rmtree(self.root / OLD)
+        self._remove(self.root / OLD)
+
+    def _remove(self, path: Path) -> None:
+        """At once, by a rename: what is left of a removal cut short is no store, and goes at the next start."""
+        gone = self.root / f".{uuid.uuid4().hex[:8]}.gone"
+        os.replace(path, gone)
+        shutil.rmtree(gone, ignore_errors=True)
+
+    def _take(self, old, info: CollectionInfo) -> None:
+        """Each source that 1.11 wrote since the copy, in place of the copy's. The others stay: 1.11 started
+        from nothing, and holds only what it read or was pushed."""
+        for source, ref in sorted({(p["source"], p["ref"]) for _, p in old.points(info.name)}):
+            where = Filter((Match("source", source), Match("ref", ref)))
+            self.delete(info.name, where=where)
+            points = iter(old.read(info.name, where))
+            while batch := list(islice(points, BATCH)):
+                self.upsert(info.name, batch)
 
     def _copy(self, old, info: CollectionInfo, place: Path) -> None:
         beside = Folder(self.root / f".{place.name}.copy")

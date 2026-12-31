@@ -186,6 +186,30 @@ class FoldersTest(FolderCase):
         store.prepare()
         self.assertEqual(len(store.collections()), 2, "done once")
 
+    def test_what_1_11_wrote_after_a_way_back_is_taken_and_the_rest_is_kept(self):
+        from cortex_memory.qdrant_store import QdrantVectorStore
+        before = self.old()
+        store = Folders(self.base)
+        self.addCleanup(store.close)
+        store.prepare()
+        rules, guides = sorted(before, key=lambda name: name.endswith("w128"))
+        self.filled(store, 64, guide(2), name="kept")
+        kept = self.points(store, rules)
+        old = QdrantVectorStore(path=str(self.base / OLD))          # 1.11 makes its model's collection as it starts
+        self.filled(old, 64, {"docs/rules.md": "# Reviews\n\nThree people review a change.\n"})
+        old.ensure_collection(guides, model_id=SECOND.replace("64-w64", "64-w128"), dimension=64, sparse=True)
+        old.close()
+        with mock.patch.object(Folders, "upsert", side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
+            store.prepare()                                         # cut short: taken again
+        store.prepare()
+        self.assertFalse((self.base / OLD).exists())
+        self.assertEqual(self.points(store, guides), before[guides], "an empty collection takes nothing away")
+        texts = {payload["source"]: set() for *_, payload in kept.values()}
+        for *_, payload in self.points(store, rules).values():
+            texts[payload["source"]].add(payload["text"])
+        self.assertEqual(texts["one"], {"Three people review a change."})
+        self.assertEqual(len(texts["kept"]), 2)
+
     def test_a_copy_cut_short_loses_nothing(self):
         before = self.old()
         saved = self.base.with_name(self.base.name + "-saved")
