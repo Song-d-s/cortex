@@ -237,7 +237,6 @@ def stop(settings: Settings) -> bool:
 
 
 def _spawn(settings: Settings) -> subprocess.Popen:
-    log = open(settings.home / "service.log", "ab")
     env = dict(os.environ, CORTEX_MEMORY_HOME=str(settings.home))
     for name in SECRETS:                  # a server's tokens, which would make a server of the service
         env.pop(name, None)
@@ -263,8 +262,9 @@ def _spawn(settings: Settings) -> subprocess.Popen:
         kwargs["creationflags"] = 0x00000008 | 0x00000200                    # DETACHED, NEW_PROCESS_GROUP
     else:
         kwargs["start_new_session"] = True
-    return subprocess.Popen([sys.executable, "-P", "-m", "cortex_memory", "serve"],
-                            stdin=subprocess.DEVNULL, stdout=log, stderr=log, env=env, **kwargs)
+    with open(settings.home / "service.log", "ab") as log:
+        return subprocess.Popen([sys.executable, "-P", "-m", "cortex_memory", "serve"],
+                                stdin=subprocess.DEVNULL, stdout=log, stderr=log, env=env, **kwargs)
 
 
 def local(settings: Settings) -> Client:

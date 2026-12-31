@@ -6,6 +6,7 @@ import os
 import tempfile
 import threading
 import unittest
+import warnings
 from contextlib import redirect_stderr, redirect_stdout
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
@@ -177,7 +178,9 @@ class CommandTest(ServerCase):
     def run_cli(self, *args, **environ):
         out, err = io.StringIO(), io.StringIO()
         with tempfile.TemporaryDirectory() as home, redirect_stdout(out), redirect_stderr(err), \
-                mock.patch.dict(os.environ, {"CORTEX_MEMORY_HOME": home, "CORTEX_HOME": home, **environ}):
+                mock.patch.dict(os.environ, {"CORTEX_MEMORY_HOME": home, "CORTEX_HOME": home, **environ}), \
+                warnings.catch_warnings():
+            warnings.simplefilter("ignore", ResourceWarning)       # of what an earlier test left to the collector
             return cli.main(list(args)), out.getvalue(), err.getvalue()
 
     def test_what_is_the_server_s_or_local_is_refused(self):
