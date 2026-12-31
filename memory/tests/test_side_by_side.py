@@ -413,6 +413,23 @@ class EngineTest(FolderCase):
         self.assertIsNotNone(process.poll())
         self.assertEqual(list(engine.models), [engine.default.wanted])
 
+    def test_a_model_called_as_its_process_ends_is_not_forgotten(self):
+        rules, engine = self.source("rules", RULES), self.engine()
+        self.found(engine, rules, SMALL)
+        close = Worker.close
+
+        def called(worker):
+            close(worker)
+            with mock.patch.object(Worker, "close", close):
+                self.found(engine, rules, SMALL)
+        with mock.patch.object(Worker, "close", called):
+            engine.rest(0)
+        self.assertIn(SECOND, [row["model"] for row in engine.status()["models"]])
+        self.assertEqual(self.found(engine, rules, SMALL)[0], {SECOND})
+        process = engine._entry(stand_in(SECOND, testing=True))._indexer.embedder._process
+        engine.rest(0)
+        self.assertIsNotNone(process.poll())
+
     def test_a_model_whose_process_died_starts_again(self):
         rules, engine = self.source("rules", RULES), self.engine()
         self.found(engine, rules, None)

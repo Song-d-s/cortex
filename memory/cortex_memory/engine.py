@@ -246,8 +246,9 @@ class Engine:
         """Let go of the models and the stores that nothing used for ``unused`` seconds, and of their keys."""
         for wanted, model in list(self.models.items()):
             if model.rest(unused) and model is not self.default:
-                with self.lock:
-                    self.models.pop(wanted, None)
+                with self.lock:                                # a call may have started it again as its process ended
+                    if model.out and self.models.get(wanted) is model:
+                        del self.models[wanted]
         if isinstance(self.store, Folders):
             self.store.rest(unused)
         gc.collect()

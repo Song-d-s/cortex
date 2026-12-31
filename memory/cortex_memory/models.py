@@ -48,6 +48,11 @@ class Model:
         return f"failed: {self.failure}" if self._state == "failed" else self._state
 
     @property
+    def out(self) -> bool:
+        """Out of memory, and nothing called it since."""
+        return self._state == "not in memory"
+
+    @property
     def loaded(self) -> bool:
         return self._state == "ready"
 
