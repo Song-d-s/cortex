@@ -430,11 +430,13 @@ class Engine:
         return source, name if name == wanted.collection or usable else ""
 
     def _needed(self, keys: Iterable[Tuple[str, str]]) -> Set[str]:
-        """The collections that read one of the sources last: another holds nothing of it that is newer."""
-        found = set()
+        """The collections that read one of the sources last: another holds nothing of it that is newer. Of a
+        source that none is known to hold whole, as each just after 1.11, those that hold something."""
+        found, there = set(), [info.name for info in self.store.collections()]
         for key in keys:
             at = {name: rows[key]["at"] for name, rows in self.holdings().items() if key in rows}
-            found |= {name for name in at if at[name] == max(at.values())}
+            found |= {name for name in at if at[name] == max(at.values())} if at else {
+                name for name in there if self.store.count(name, Filter((Match("source", key[0]), Match("ref", key[1]))))}
         return found
 
     def _forget(self, gone=lambda key: True, *, collection: str = "") -> None:

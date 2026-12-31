@@ -398,6 +398,19 @@ class EngineTest(FolderCase):
         self.assertEqual(engine.drop_stale(model=LARGE)["collections"], ["cortex_documents__test_hashed_trigrams_64_w64"])
         self.assertEqual([info.model_id for info in engine.store.collections()], [FIRST])
 
+    def test_drop_stale_keeps_what_was_not_read_again_since_1_11(self):
+        engine, one, two = self.engine(), self.source("one", RULES), self.source("two", RULES)
+        for source, model in ((one, LARGE), (two, SMALL)):
+            task = engine.index_local(source["root"], [source], model=model)
+            wait_until(lambda: task.state == "done")
+        (self.base / "home/whole.json").unlink()                # 1.11 wrote none
+        engine.refreshed = {}
+        self.found(engine, one, LARGE)
+        self.assertEqual(engine.status(model=LARGE)["warnings"], [], "and none is said to be stale")
+        self.assertEqual(engine.drop_stale(model=LARGE)["collections"], [])
+        shutil.rmtree(self.base / "two")
+        self.assertEqual(engine.drop_stale(model=LARGE)["collections"], ["cortex_documents__test_hashed_trigrams_64_w64"])
+
     def test_a_model_that_a_call_misnames_is_refused_without_its_key(self):
         rules, engine = self.source("rules", RULES), self.engine()
         external = {"embedder": "openai-compatible", "url": "https://e.example.test", "model": "m", "key": "sk-SECRET"}
