@@ -561,7 +561,7 @@ class Engine:
         reading = Reading(source, model)
         with self.reads:
             running = self.readings.get(reading.key)
-            if running or time.time() - self.refreshed.get(reading.key, 0.0) < REFRESH_EVERY:
+            if running or time.monotonic() - self.refreshed.get(reading.key, float("-inf")) < REFRESH_EVERY:
                 return running
             self.readings[reading.key] = reading
 
@@ -602,7 +602,7 @@ class Engine:
     def _read(self, reading: Reading, project: Optional[str], role: str, alias: str,
               docs: Optional[Sequence[str]], *, rebuild: bool = False) -> None:
         """Bring the store to a checkout as it is now, then record it, whole."""
-        source, collection, began = reading.source, reading.model.collection, time.time()
+        source, collection, began = reading.source, reading.model.collection, time.monotonic()
         with self.ready(reading.model) as indexer:
             try:
                 plan = indexer.plan(source, working_tree(source), docs=docs, rebuild=rebuild)
