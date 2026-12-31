@@ -275,7 +275,7 @@ class StopTest(unittest.TestCase):
 class RelayTest(unittest.TestCase):
     """What the relay does of a request that fails, its service and the SDK's server being the test's."""
 
-    def ask(self, url, *answers, **settings):
+    def ask(self, url, *answers, joins=True, **settings):
         """The status tool's answer, and how many times the relay joined and asked."""
         import asyncio
 
@@ -284,7 +284,8 @@ class RelayTest(unittest.TestCase):
         service.request.side_effect = answers
         server = mock.Mock()
         server.tool.side_effect = lambda **_: lambda work: tools.setdefault(work.__name__, work)
-        with tempfile.TemporaryDirectory() as folder, mock.patch.object(relay, "connect", return_value=service) as joined, \
+        with tempfile.TemporaryDirectory() as folder, \
+                mock.patch.object(relay, "connect", **({"return_value": service} if joins else {"side_effect": relay.connect})) as joined, \
                 mock.patch("mcp.server.mcpserver.MCPServer", return_value=server):
             relay.run(load({"CORTEX_MEMORY_HOME": folder, "CORTEX_MEMORY_URL": url, **settings}), Path(folder))
             try:
@@ -303,8 +304,12 @@ class RelayTest(unittest.TestCase):
     def test_one_that_sends_a_key_finds_the_service_again_before_each_call(self):
         external = {"CORTEX_MEMORY_EMBEDDER": "openai-compatible", "CORTEX_MEMORY_EMBEDDER_URL": "https://e.example.test/v1",
                     "CORTEX_MEMORY_EMBEDDER_MODEL": "m", "CORTEX_MEMORY_EMBEDDER_KEY_ENV": "OURS"}
-        with mock.patch.dict(os.environ, {"OURS": "sk-SECRET"}):
-            self.assertEqual(self.ask("", {"model": "m"}, **external), ({"model": "m"}, 2, 1))
+        from cortex_memory import relay
+        stale, found = mock.Mock(), mock.Mock()
+        with mock.patch.dict(os.environ, {"OURS": "sk-SECRET"}), \
+                mock.patch.object(relay, "connect", side_effect=[stale, found]):
+            self.ask("", {"model": "m"}, joins=False, **external)
+        self.assertEqual((stale.request.call_count, found.request.call_count), (0, 1), "none to the one found first")
 
 
 if __name__ == "__main__":
