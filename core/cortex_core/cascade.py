@@ -248,7 +248,7 @@ def _checked_toml(path: str, name: str) -> Dict:
         return _toml(path)
     except UnicodeDecodeError:
         raise project.ProjectFileError(f"{name}: not UTF-8 text")
-    except tomllib.TOMLDecodeError as error:
+    except ValueError as error:    # tomllib also lets int()'s digit limit through (#460)
         raise project.ProjectFileError(f"{name}: {error}")
 
 
@@ -329,7 +329,7 @@ def read_machine(path: str, name: Optional[str] = None) -> Tuple[Dict[str, objec
         return {}, []
     except OSError as error:                # a home this user cannot search, say
         return {}, [f"{name} cannot be read, and is not: {error.strerror or error}"]
-    except (UnicodeDecodeError, tomllib.TOMLDecodeError) as error:
+    except ValueError as error:
         return {}, [f"{name} is not read: {error}"]
     return project.machine_values(data, name)
 
@@ -340,7 +340,7 @@ def loose_version(root: str) -> Optional[Tuple[str, str]]:
     not as a key the binary does not know. ``None`` when no file pins a version that reads."""
     try:
         data = _toml(os.path.join(root, PROJECT_FILE))
-    except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError):
+    except (OSError, ValueError):
         return None
     version = data.get("version")
     return (PROJECT_FILE, version) if project.is_version(version) else None
@@ -352,7 +352,7 @@ def loose_agents(root: str) -> Optional[object]:
     its reader checks the value, and whether ``cortex.toml`` is committed (§3.6)."""
     try:
         return _toml(os.path.join(root, PROJECT_FILE)).get("agents")
-    except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError, AttributeError):
+    except (OSError, ValueError, AttributeError):
         return None
 
 
@@ -364,7 +364,7 @@ def loose_versions(root: str, folder: str = TEAM_FOLDER) -> Dict[str, Tuple[str,
     for role, name in (("project", PROJECT_FILE), ("team", team_name(folder)), ("local", LOCAL_FILE)):
         try:
             version = _toml(os.path.join(root, name)).get("version")
-        except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError, AttributeError):
+        except (OSError, ValueError, AttributeError):
             continue
         if project.is_version(version):
             found[role] = (name, version)

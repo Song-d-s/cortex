@@ -127,6 +127,10 @@ class SelectTest(unittest.TestCase):
         found = select(tree({"cortex-memory.toml": 'docs = ["."]', "agents/roles/r.md": "r", "readme.md": "x"}))
         self.assertEqual(dict(found.files), {"agents/roles/r.md": "cascade", "readme.md": "docs"})
 
+    def test_an_integer_too_long_to_parse_names_the_settings_file(self):
+        with self.assertRaisesRegex(SourceError, "cortex-memory.toml: "):
+            select(tree({"cortex-memory.toml": "docs = " + "9" * 5000}))
+
     def test_settings_nested_too_deep_do_not_parse(self):
         with self.assertRaisesRegex(SourceError, "cortex-memory.toml: its values are nested too deep"):
             select(tree({"cortex-memory.toml": NESTED}))

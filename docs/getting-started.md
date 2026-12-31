@@ -391,6 +391,8 @@ cortex config theme             # one value alone
 cortex config --locked --json   # the team's resolution, as JSON
 ```
 
+If `cortex config` reports that an integer has too many digits, check the value in the TOML file named in the message. A version belongs in quotes, for example `version = "1.11.1"`.
+
 ### Add a capability (contributing to cortex)
 
 Capabilities live in `cortex/agents/capabilities/`. To add a *new* capability to the framework (PR upstream), work in a clone of the Cortex repository — the spec in the store is read-only — and test it in a host project with `cortex sync --from PATH`:

@@ -601,6 +601,13 @@ class TeamVersionTests(SyncedProjectTestCase):
                                                         r"refuses this file too$"):
                     pin()
 
+    def test_an_integer_too_long_to_parse_names_the_right_file(self):
+        too_long = "version = " + "9" * 5000
+        with self.assertRaisesRegex(ValueError, "cortex.toml of this workspace cannot be read"):
+            self.files(too_long)()
+        with self.assertRaisesRegex(ValueError, "^cortex.local.toml: "):
+            self.files('version = "1.8.0"\ntheme = "none"\n', local=too_long)()
+
     def test_a_cortex_local_toml_that_does_not_parse_is_refused_as_the_cli_refuses_it(self):
         # A conflict a pull left, a file not UTF-8 (#344): the CLI refuses everything until it is fixed, and the
         # runtime would serve the team's version meanwhile, no signal reaching the assistant. Its 422 is the CLI's

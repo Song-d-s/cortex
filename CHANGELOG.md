@@ -10,6 +10,12 @@ release note under [`changelog/`](changelog/).
 ### Added
 - **Capability card `frameworks/nuxt.md`** ([#469](https://github.com/xod-labs/cortex/issues/469)): Nuxt 4.x practices covering per-route rendering modes, SSR data fetching, request-safe state, hydration mismatches, server routes and runtime config, conventions/modules/layers, error handling, and Vitest project testing.
 
+## [1.11.2] - 2026-12-30 — Restoring Normality _(Released)_
+[Full notes](changelog/1.11.2.md)
+
+### Fixed
+- **An integer with too many digits in a TOML file is reported with the file's name.** The command, the runtime and the memory engine handle it like other TOML parse errors ([#460](https://github.com/xod-labs/cortex/issues/460)).
+
 ## [1.11.1] - 2026-12-29 — The Ravenous Bugblatter Beast of Traal _(Released)_
 [Full notes](changelog/1.11.1.md)
 

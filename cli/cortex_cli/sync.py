@@ -261,7 +261,7 @@ def team_file_change(team_file: Path) -> Optional[str]:
         return None                                     # no git, no work tree, or as committed
     try:
         now = tomllib.loads(team_file.read_bytes().decode("utf-8-sig")).get("version")
-    except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError):
+    except (OSError, ValueError):
         return None
     shown = _git(folder, "show", f"HEAD:./{team_file.name}")
     if shown is None:
@@ -270,7 +270,7 @@ def team_file_change(team_file: Path) -> Optional[str]:
         return "new"
     try:
         return "moved" if tomllib.loads(shown.stdout.lstrip("\ufeff")).get("version") != now else None
-    except tomllib.TOMLDecodeError:
+    except ValueError:
         return "moved"
 
 
