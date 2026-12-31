@@ -1,6 +1,7 @@
 """A search does not wait for an index (ADR-016 §9, 2026-12-29, phase 1): what answers while sources are read,
 in which order they are, and what an index cut short leaves. The store is the reference one, in memory."""
 
+import itertools
 import json
 import tempfile
 import threading
@@ -28,6 +29,12 @@ def guide(n: int, word: str = "guide") -> dict:
     return {"docs/guide.md": "\n".join(f"# Part {i}\n\nGATED {word} of part {i}.\n" for i in range(n))}
 
 
+def ticking():
+    """The engine's ``now``, each later than the one before: a machine's clock may step back."""
+    ticks = itertools.count()
+    return lambda *_: f"2026-01-01T00:00:00.{next(ticks):06d}+00:00"
+
+
 class Gated(HashEmbedder):
     """Embeds a batch that holds GATED once the test lets it: ``allow`` batches, or all when open."""
 
@@ -53,7 +60,7 @@ class EngineCase(unittest.TestCase):
         self.base = Path(folder.name)
         self.embedder = Gated()
         self.engine = self.started(self.embedder, "home")
-        patched = mock.patch.multiple(engine_module, REFRESH_WAIT=0.5, REFRESH_LEAST=0.5)
+        patched = mock.patch.multiple(engine_module, REFRESH_WAIT=0.5, REFRESH_LEAST=0.5, now=ticking())
         patched.start()
         self.addCleanup(patched.stop)
 

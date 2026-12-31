@@ -18,7 +18,7 @@ from pathlib import Path
 from unittest import mock
 
 from support import alive, command, environ, requires_service, stop, wait_until, write
-from test_background import RULES, guide
+from test_background import RULES, guide, ticking
 from test_change_of_model import FIRST, SECOND, Listening
 
 from cortex_core.vectors import Filter, Match, VectorStoreError
@@ -295,6 +295,12 @@ class FoldersTest(FolderCase):
 @requires_service
 class EngineTest(FolderCase):
     """The engine as the service runs it: a store a model, and each model in its process."""
+
+    def setUp(self):
+        super().setUp()
+        patched = mock.patch.object(engine_module, "now", ticking())
+        patched.start()
+        self.addCleanup(patched.stop)
 
     def engine(self, server=False, **extra) -> Engine:
         engine = Engine(load({"CORTEX_MEMORY_HOME": str(self.base / "home"), "CORTEX_MEMORY_TESTING": "1",
