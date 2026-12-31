@@ -139,8 +139,8 @@ def ended(pid: int) -> bool:
 
 @requires_service
 class FoldersTest(FolderCase):
-    def filled(self, store, window: int, files: dict, name="one") -> Indexer:
-        indexer = Indexer(store, HashEmbedder(window=window), HashSparseEncoder())
+    def filled(self, store, window: int, files: dict, name="one", sparse=True) -> Indexer:
+        indexer = Indexer(store, HashEmbedder(window=window), HashSparseEncoder() if sparse else None)
         indexer.index(Source(name, "local", "", ""), Tree(files, lambda path, *_: files[path].encode()))
         return indexer
 
@@ -234,14 +234,14 @@ class FoldersTest(FolderCase):
         other.join(10)
         self.assertEqual(counted, [0])
 
-    def back_to_1_11(self, sparse=True):
+    def back_to_1_11(self, sparse=True, copied=True):
         """Two sources copied, then 1.11 run again: it wrote one, stopped in the middle of the other."""
         from cortex_memory.qdrant_store import QdrantVectorStore
         store = Folders(self.base)
         self.addCleanup(store.close)
-        self.filled(store, 64, guide(4), name="kept")
-        self.filled(store, 64, {"docs/a.md": "# A\n\nA text dropped since.\n"}, name="dropped")
-        collection = self.filled(store, 64, RULES, name="pushed").collection
+        self.filled(store, 64, guide(4), name="kept", sparse=copied)
+        self.filled(store, 64, {"docs/a.md": "# A\n\nA text dropped since.\n"}, name="dropped", sparse=copied)
+        collection = self.filled(store, 64, RULES, name="pushed", sparse=copied).collection
         old = QdrantVectorStore(path=str(self.base / OLD))
         for name, files in (("pushed", {"docs/rules.md": "# Reviews\n\nThree people review a change.\n"}), ("kept", guide(1))):
             Indexer(old, HashEmbedder(window=64), HashSparseEncoder() if sparse else None).index(
@@ -266,18 +266,44 @@ class FoldersTest(FolderCase):
         self.assertEqual(self.texts(store, collection), {"kept": 4, "pushed": ["Three people review a change."]})
 
     def test_of_two_kinds_of_collection_the_one_now_set_is_kept(self):
-        for sparse, written, lost, texts in ((True, True, "pushed", {"kept": 4}), (False, True, "kept", {"pushed": 1}),
-                                             (False, False, None, {"kept": 4, "pushed": 2})):
-            with self.subTest(sparse=sparse, written=written):
-                store, collection = self.back_to_1_11(sparse=False)
-                told = []
-                store.prepare({collection: {("kept", ""): False, ("pushed", ""): written}}, sparse=sparse, lost=told.append)
+        # ``copied``: of the copy, as before 1.11 ran again with the other; ``sparse``: as set now.
+        for copied, sparse, written, lost, texts in (
+                (True, True, True, "pushed", {"kept": 4}), (True, False, True, "kept", {"pushed": 1}),
+                (True, False, False, None, {"kept": 4, "pushed": 2}), (False, False, True, "pushed", {"kept": 4}),
+                (False, True, True, "kept", {"pushed": 1})):
+            with self.subTest(copied=copied, sparse=sparse, written=written):
+                store, collection = self.back_to_1_11(sparse=not copied, copied=copied)
+                told, remove = [], shutil.rmtree
+                with mock.patch.object(shutil, "rmtree", side_effect=lambda path, **kwargs: told.append(path.name) or remove(path, **kwargs)):
+                    store.prepare({collection: {("kept", ""): False, ("pushed", ""): written}}, sparse=sparse,
+                                  lost=lambda sources: told.append(sources))
+                self.assertEqual({name[0] for name in told if isinstance(name, str)}, {"."}, "none is removed in its place")
+                told = [sources for sources in told if not isinstance(sources, str)]
                 self.assertEqual(told, [{(collection, lost)}] if lost else [])
                 found = self.texts(store, collection)
                 self.assertEqual({name: found[name] if name == "kept" else len(found[name]) for name in found}, texts)
-                self.assertEqual([info.sparse for info in store.collections()], [sparse or not written])
+                self.assertEqual([info.sparse for info in store.collections()], [sparse if written else copied])
                 store.close()
                 shutil.rmtree(self.base)
+
+    def test_an_update_with_hybrid_search_changed_loses_nothing(self):
+        before, told = self.old(), []
+        store = Folders(self.base)
+        self.addCleanup(store.close)
+        store.prepare({name: {("one", ""): True} for name in before}, sparse=False, lost=told.append)
+        self.assertEqual((told, {name: self.points(store, name) for name in before}), ([], before))
+
+    def test_after_a_way_back_a_source_is_taken_whole_whatever_its_length(self):
+        from cortex_memory.qdrant_store import QdrantVectorStore
+        store = Folders(self.base)
+        self.addCleanup(store.close)
+        collection = self.filled(store, 64, guide(1)).collection
+        old = QdrantVectorStore(path=str(self.base / OLD))
+        self.filled(old, 64, guide(5))
+        old.close()
+        with mock.patch.object(folders, "BATCH", 2):
+            store.prepare({collection: {("one", ""): True}})
+        self.assertEqual(store.count(collection), 5)
 
     def test_after_a_way_back_a_machine_keeps_its_copy_and_reads_again(self):
         store, collection = self.back_to_1_11()
@@ -415,6 +441,9 @@ class EngineTest(FolderCase):
             self.assertEqual([(hit["source"], hit["text"]) for hit in answer["hits"]], [answers])
             self.assertEqual([(row["id"], row["answers"], row["error"]) for row in answer["indexing"]], [(lost, False, engine_module.LOST)])
             self.assertEqual(engine.sections(lost)["held"], False)
+            reading = engine_module.Reading(Source(lost, "git", "", "main"), engine.default)
+            with mock.patch.dict(engine.readings, {reading.key: reading}):            # its push runs
+                self.assertEqual([(row["id"], row["error"]) for row in engine.search("a text", sources)["indexing"]], [(lost, "")])
             self.pushed(engine, lost, "Third text.", "c3")
             answer = engine.search("a text", sources)
             self.assertEqual(({hit["source"] for hit in answer["hits"]}, answer["indexing"]), ({"one", "two"}, []))
@@ -569,6 +598,15 @@ class EngineTest(FolderCase):
         engine.source_models = {}
         engine.rest(0)
         self.assertIn("no network", engine.status([rules], model=SMALL)["sources"][0]["error"])
+        warned, = engine.status([rules])["warnings"]
+        self.assertTrue(warned.startswith(f"{SECOND} did not load, and its sources do not answer"), warned)
+        with mock.patch.object(engine_module, "build_embedder", side_effect=EmbedderError("no such model")), \
+                self.assertRaisesRegex(EmbedderError, "no such model"):
+            engine.search("x", [rules], model={"embedder": "testing", "window": 32})
+        self.assertEqual(engine.status([rules])["warnings"], [warned], "none of a model that no source waits for")
+        engine.store.rest(0)
+        engine.status([self.source("never", RULES)])
+        self.assertEqual([folder.path.name for folder in engine.store._folders.values() if folder.store], [], "none is opened")
         self.assertNotIn("SECRET", "".join(wanted.key for wanted in engine.models))
 
     def test_status_says_so_of_a_previous_model_too(self):
@@ -598,15 +636,6 @@ class EngineTest(FolderCase):
         engine, slow = self.engine(), self.source("slow", guide(30))
         tasks = [engine.index_local(str(self.base), [slow], model=model) for model in (SMALL, LARGE)]
         wait_until(lambda: all(task.state != "running" for task in tasks))
-        warned, = engine.status([rules])["warnings"]
-        self.assertTrue(warned.startswith(f"{SECOND} did not load, and its sources do not answer"), warned)
-        with mock.patch.object(engine_module, "build_embedder", side_effect=EmbedderError("no such model")), \
-                self.assertRaisesRegex(EmbedderError, "no such model"):
-            engine.search("x", [rules], model={"embedder": "testing", "window": 32})
-        self.assertEqual(engine.status([rules])["warnings"], [warned], "none of a model that no source waits for")
-        engine.store.rest(0)
-        engine.status([self.source("never", RULES)])
-        self.assertEqual([folder.path.name for folder in engine.store._folders.values() if folder.store], [], "none is opened")
         self.assertEqual([(task.state, task.error, task.reports[0]["added"]) for task in tasks], [("done", "", 30)] * 2)
         self.assertEqual({info.points for info in engine.store.collections()}, {30})
 

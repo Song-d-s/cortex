@@ -153,6 +153,7 @@ class JoinTest(ServerCase):
                     mock.patch.object(client_module, "subprocess") as started:
                 client_module._spawn(self.settings)
                 self.assertEqual(started.Popen.call_args.kwargs["env"]["PYTHONPATH"].split(os.pathsep), [*ours, str(deps)])
+                self.assertTrue(started.Popen.call_args.kwargs["stdout"].closed, "the log is the service's alone")
 
     def test_only_the_lock_s_holder_removes_a_record(self):
         self.assertIsNone(self.join(support.free_port(), locked=False))

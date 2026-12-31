@@ -315,6 +315,8 @@ class ExternalTest(ChangeCase):
         self.assertEqual((self.endpoint.received, engine.working), ([], False))
         self.assertEqual(engine.search("a question", [slow], model={"embedder": "testing", "window": 64})["hits"][0]["model"], SECOND)
         self.assertEqual(self.endpoint.received, [])
+        server = self.service(server=True, **self.external)    # a server's own, for every caller
+        self.assertEqual(server.search("a question", [{"id": "slow"}]), {"hits": [], "indexing": []})
 
     def test_a_model_s_id_is_known_before_it_loads(self):
         for given in (self.external, {**self.external, "CORTEX_MEMORY_EMBEDDER_DOCUMENT_PREFIX": "passage: "},
@@ -404,6 +406,34 @@ class ServerTest(ChangeCase):
                                side_effect=lambda *given: time.sleep(1) or built(*given)):
             self.assertEqual(self.found(changed, {"id": "slow"}), ({"slow": {FIRST}}, {}))
 
+    def test_the_previous_model_is_not_waited_for_once_the_new_one_failed(self):
+        self.pushed(self.service(server=True), "slow", guide(5))
+        changed, asked, both = self.service(64, server=True, load_it=False), [], threading.Event()
+
+        def gone(model, settings):
+            asked.append(model.window)
+            if model.window == 64:
+                both.wait(20)
+                raise EmbedderError("its files are gone")
+            both.set()
+            time.sleep(4)
+            return built(model, settings)
+        with mock.patch.object(engine_module, "build_embedder", gone):
+            for loaded in ([64, 128], [64]):                   # the second time it is known, and tried again
+                asked.clear()
+                changed.default._again, began = 0.0, time.monotonic()
+                with self.assertRaisesRegex(EmbedderError, "its files are gone"):
+                    self.found(changed, {"id": "slow"})
+                self.assertLess(time.monotonic() - began, 3)
+                self.assertEqual(sorted(asked), sorted(loaded))
+                for model in changed.models.values():
+                    model.wait()
+                    model.rest(0.0)
+        changed.default._again = 0.0                           # its files are back: the previous one answers again
+        with mock.patch.object(engine_module, "build_embedder", side_effect=lambda *given: time.sleep(0.5) or built(*given)), \
+                mock.patch.object(engine_module, "REFRESH_WAIT", 5.0):
+            self.assertEqual(self.found(changed, {"id": "slow"}), ({"slow": {FIRST}}, {}))
+
     def test_a_push_to_1_11_since_is_what_answers_until_the_next(self):
         write(self.base, {"models.toml": '[[model]]\nsources = ["rules"]\nembedder = "testing"\nwindow = 64\n'})
         own = {"CORTEX_MEMORY_SOURCE_MODELS": str(self.base / "models.toml")}
@@ -460,33 +490,11 @@ class ServerTest(ChangeCase):
         self.service(64, server=True)
         self.assertEqual((self.store.count(ours), json.loads(path.read_text(encoding="utf-8"))[ours]), (0, {}))
 
-    def test_the_previous_model_is_not_waited_for_once_the_new_one_failed(self):
-        self.pushed(self.service(server=True), "slow", guide(5))
-        changed, asked, both = self.service(64, server=True, load_it=False), [], threading.Event()
-
-        def gone(model, settings):
-            asked.append(model.window)
-            if model.window == 64:
-                both.wait(20)
-                raise EmbedderError("its files are gone")
-            both.set()
-            time.sleep(4)
-            return built(model, settings)
-        with mock.patch.object(engine_module, "build_embedder", gone):
-            for loaded in ([64, 128], [64]):                   # the second time it is known, and tried again
-                asked.clear()
-                changed.default._again, began = 0.0, time.monotonic()
-                with self.assertRaisesRegex(EmbedderError, "its files are gone"):
-                    self.found(changed, {"id": "slow"})
-                self.assertLess(time.monotonic() - began, 3)
-                self.assertEqual(sorted(asked), sorted(loaded))
-                for model in changed.models.values():
-                    model.wait()
-                    model.rest(0.0)
-        changed.default._again = 0.0                           # its files are back: the previous one answers again
-        with mock.patch.object(engine_module, "build_embedder", side_effect=lambda *given: time.sleep(0.5) or built(*given)), \
-                mock.patch.object(engine_module, "REFRESH_WAIT", 5.0):
-            self.assertEqual(self.found(changed, {"id": "slow"}), ({"slow": {FIRST}}, {}))
+    def test_the_first_search_of_all_waits_for_its_model(self):
+        slow, changed = self.source("slow", guide(5)), self.service(load_it=False)
+        with mock.patch.multiple(engine_module, REFRESH_WAIT=0.2, REFRESH_LEAST=5.0,
+                                 build_embedder=lambda *given: time.sleep(1) or built(*given)):
+            self.assertEqual(self.found(changed, slow), ({"slow": {FIRST}}, {}))
 
     def test_a_model_that_no_source_can_be_answered_with_is_not_waited_for(self):
         write(self.base, {"models.toml": '[[model]]\nsources = ["rules"]\nembedder = "testing"\nwindow = 32\n'})

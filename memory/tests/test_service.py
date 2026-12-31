@@ -5,6 +5,7 @@ commands, a stale record replaced, the relay, and every request without the toke
 import asyncio
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -262,19 +263,26 @@ if "serve" in sys.orig_argv:
         self.assertNotEqual(self.status()["instance"], "stale")
 
     def test_the_service_stops_once_idle_never_while_it_works(self):
-        script = "import sys; from cortex_memory import service, settings; sys.exit(service.serve(settings.load(), idle=1.0))"
+        script = ("import sys; from cortex_memory import engine, service, settings; engine.REFRESH_WAIT = engine.REFRESH_LEAST = 0.2; "
+                  "sys.exit(service.serve(settings.load(), idle=2.0))")
         self.env["CORTEX_MEMORY_TESTING_DELAY"] = "4"
-        served = subprocess.Popen([sys.executable, "-c", script], env=self.env, stdout=subprocess.DEVNULL,
-                                  stderr=subprocess.DEVNULL)
-        self.addCleanup(lambda: served.poll() is None and served.kill())
-        record = wait_until(self.record)
         source = {"id": "s", "kind": "local", "root": str(self.project), "ref": "local:s"}
-        status, task = request(f"http://127.0.0.1:{record['port']}/v1/index", method="POST", token=record["token"],
-                               body={"project": str(self.project), "sources": [source]})
-        self.assertEqual(status, 202, task)
-        self.assertEqual(served.wait(timeout=60), 0)
-        self.assertIn(str(self.project), json.loads((self.home / "checkouts.json").read_text()), "stopped at work")
-        self.assertIsNone(self.record(), "a service that stops takes its record with it")
+        for path, status, body in (("index", 202, {"project": str(self.project), "sources": [source]}),
+                                   ("search", 200, {"query": "a question", "sources": [source]})):      # it answers, and reads on
+            with self.subTest(path=path):
+                served = subprocess.Popen([sys.executable, "-c", script], env=self.env, stdout=subprocess.DEVNULL,
+                                          stderr=subprocess.DEVNULL)
+                self.addCleanup(lambda served=served: served.poll() is None and served.kill())
+                record = wait_until(self.record)
+                base = f"http://127.0.0.1:{record['port']}/v1"
+                wait_until(lambda: request(f"{base}/status?brief=1", token=record["token"])[1]["model_state"] == "ready")
+                got, answer = request(f"{base}/{path}", method="POST", token=record["token"], body=body)
+                self.assertEqual(got, status, answer)
+                self.assertEqual(served.wait(timeout=60), 0)
+                (rows,) = json.loads((self.home / "whole.json").read_text(encoding="utf-8")).values()
+                self.assertEqual([row["id"] for row in rows], ["s"], "stopped at work")
+                self.assertIsNone(self.record(), "a service that stops takes its record with it")
+                shutil.rmtree(self.home)
 
     @unittest.skipIf(os.name == "nt", "the profile's access list stands for the mode on Windows")
     def test_the_record_is_the_owners_alone(self):
