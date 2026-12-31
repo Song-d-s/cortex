@@ -231,29 +231,49 @@ class FoldersTest(FolderCase):
         other.join(10)
         self.assertEqual(counted, [0])
 
-    def test_what_1_11_wrote_after_a_way_back_is_taken_and_the_rest_is_kept(self):
+    def back_to_1_11(self, sparse=True):
+        """Two sources copied, then 1.11 run again: it wrote one, stopped in the middle of the other."""
         from cortex_memory.qdrant_store import QdrantVectorStore
-        before = self.old()
         store = Folders(self.base)
         self.addCleanup(store.close)
-        store.prepare()
-        rules, guides = sorted(before, key=lambda name: name.endswith("w128"))
-        self.filled(store, 64, guide(2), name="kept")
-        kept = self.points(store, rules)
-        old = QdrantVectorStore(path=str(self.base / OLD))          # 1.11 makes its model's collection as it starts
-        self.filled(old, 64, {"docs/rules.md": "# Reviews\n\nThree people review a change.\n"})
-        old.ensure_collection(guides, model_id=SECOND.replace("64-w64", "64-w128"), dimension=64, sparse=True)
+        self.filled(store, 64, guide(4), name="kept")
+        self.filled(store, 64, {"docs/a.md": "# A\n\nA text dropped since.\n"}, name="dropped")
+        collection = self.filled(store, 64, RULES, name="pushed").collection
+        old = QdrantVectorStore(path=str(self.base / OLD))
+        for name, files in (("pushed", {"docs/rules.md": "# Reviews\n\nThree people review a change.\n"}), ("kept", guide(1))):
+            Indexer(old, HashEmbedder(window=64), HashSparseEncoder() if sparse else None).index(
+                Source(name, "local", "", ""), Tree(files, lambda path, *_: files[path].encode()))
         old.close()
+        return store, collection
+
+    def texts(self, store, collection):
+        found = {}
+        for point in store.read(collection):
+            found.setdefault(point.payload["source"], []).append(point.payload["text"])
+        return {name: len(texts) if name == "kept" else texts for name, texts in found.items()}
+
+    def test_after_a_way_back_a_server_takes_what_1_11_recorded_and_that_alone(self):
+        store, collection = self.back_to_1_11()
+        records, told = {collection: {("kept", ""): False, ("pushed", ""): True}}, []
         with mock.patch.object(Folders, "upsert", side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
-            store.prepare()                                         # cut short: taken again
+            store.prepare(records, told.append)                     # cut short: taken again
+        store.prepare(records, lambda untaken: told.append((untaken, (self.base / OLD).exists())))
+        self.assertEqual(told, [(set(), True)], "told before the folder goes")
+        self.assertFalse((self.base / OLD).exists())
+        self.assertEqual(self.texts(store, collection), {"kept": 4, "pushed": ["Three people review a change."]})
+
+    def test_what_1_11_wrote_without_hybrid_search_is_to_be_pushed_again(self):
+        store, collection = self.back_to_1_11(sparse=False)
+        told = []
+        store.prepare({collection: {("kept", ""): False, ("pushed", ""): True}}, told.append)
+        self.assertEqual((told, self.texts(store, collection)), ([{(collection, "pushed")}], {"kept": 4}))
+
+    def test_after_a_way_back_a_machine_keeps_its_copy_and_reads_again(self):
+        store, collection = self.back_to_1_11()
         store.prepare()
         self.assertFalse((self.base / OLD).exists())
-        self.assertEqual(self.points(store, guides), before[guides], "an empty collection takes nothing away")
-        texts = {payload["source"]: set() for *_, payload in kept.values()}
-        for *_, payload in self.points(store, rules).values():
-            texts[payload["source"]].add(payload["text"])
-        self.assertEqual(texts["one"], {"Three people review a change."})
-        self.assertEqual(len(texts["kept"]), 2)
+        self.assertEqual({name: len(texts) if name != "kept" else texts for name, texts in self.texts(store, collection).items()},
+                         {"kept": 4, "dropped": 1, "pushed": 2})
 
     def test_a_copy_cut_short_loses_nothing(self):
         before = self.old()
@@ -337,7 +357,7 @@ class EngineTest(FolderCase):
         (self.base / "home/index" / OLD).mkdir()
         self.addCleanup(copied.set)
 
-        def copy(store):
+        def copy(store, *_):
             copied.wait(20)
             raise OSError("no space left")
         with mock.patch.object(Folders, "prepare", copy), mock.patch.object(engine_module, "MODEL_WAIT", 0.2):
@@ -472,6 +492,44 @@ class EngineTest(FolderCase):
             with self.subTest(wrong=wrong), self.assertRaises(Refused) as refused:
                 engine.search("x", [rules], model=wrong)
             self.assertNotIn("SECRET", str(refused.exception))
+
+    def test_a_server_that_1_11_ran_again_serves_each_source_at_the_commit_it_says(self):
+        from cortex_memory.qdrant_store import QdrantVectorStore
+        path = self.base / "home/state.json"
+
+        def push(name, commit, text, engine):
+            held = engine.sections(name)
+            task = engine.push({"source": {"id": name, "kind": "git", "ref": "main"}, "commit": commit, "expected": held["commit"],
+                                "sections": [{"path": "docs/a.md", "heading": ["A"], "occurrence": 0, "cls": "docs", "hash": commit, "text": text}]})
+            wait_until(lambda: task.state != "running")
+            self.assertEqual(task.state, "done", task.error)
+
+        def as_1_11(*names):
+            """What 1.11 records: no ``at``."""
+            data = json.loads(path.read_text(encoding="utf-8"))
+            for name in names:
+                del data[collection][name]["at"]
+            write(path.parent, {path.name: json.dumps(data)})
+        engine = self.engine(server=True)
+        for name in "ab":
+            push(name, "c1", f"The first text of {name}.", engine)
+        collection = engine.default.collection
+        engine.close()
+        as_1_11("a", "b")
+        shutil.copytree(engine.store.path(collection) / "qdrant", self.base / "home/index" / OLD)
+        shutil.rmtree(engine.store.path(collection))
+        first = self.engine(server=True)
+        first.search("the text", [{"id": "a"}])
+        self.assertTrue(all("at" in row for row in json.loads(path.read_text(encoding="utf-8"))[collection].values()))
+        first.close()
+        old = QdrantVectorStore(path=str(self.base / "home/index" / OLD))
+        files = {"docs/a.md": "# A\n\nThe second text of b.\n"}
+        Indexer(old, HashEmbedder(), HashSparseEncoder()).index(Source("b", "git", "", "main"), Tree(files, lambda path, *_: files[path].encode()))
+        old.close()
+        as_1_11("b")
+        again = self.engine(server=True)
+        hits = again.search("the text", [{"id": "a"}, {"id": "b"}])["hits"]
+        self.assertEqual({hit["source"]: hit["text"] for hit in hits}, {"a": "The first text of a.", "b": "The second text of b."})
 
     def test_a_server_s_file_gives_a_source_its_model(self):
         write(self.base, {"models.toml": '[[model]]\nsources = ["b"]\nembedder = "testing"\nwindow = 64\n'})

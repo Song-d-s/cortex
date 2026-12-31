@@ -35,7 +35,7 @@ from cortex_core.vectors import Filter, Match, VectorStoreError
 
 from . import __version__, models
 from .embedders import EmbedderError
-from .folders import OLD, Folders
+from .folders import OLD, Folders, Records
 from .indexer import Indexer, Listed, MissingText, Report, collection_name
 from .models import Model, stand_in
 from .settings import ModelSettings, Settings, SettingsError, model_of, model_settings, source_models
@@ -259,7 +259,7 @@ class Engine:
                 return
             try:
                 if isinstance(self.store, Folders):
-                    self.store.prepare()
+                    self.store.prepare(*(self._records(), self._moved) if self.server else ())
                 there = {info.name for info in self.store.collections()}
                 for name in [] if self.server else set(self.holdings()) - there:
                     self._forget(collection=name)
@@ -269,6 +269,20 @@ class Engine:
                 raise
             finally:
                 self.prepared.set()
+
+    def _records(self) -> Records:
+        """What this server records, for the folder that 1.11 left: a record of 1.11 has no ``at``."""
+        return {name: {(sid, row["ref"]): "at" not in row for sid, row in rows.items()} for name, rows in self.state().items()}
+
+    def _moved(self, untaken: Iterable[Tuple[str, str]]) -> None:
+        """Every record is this version's now, but those of the sources to push again."""
+        with self.lock:
+            data = self.state()
+            for name, source_id in untaken:
+                data[name].pop(source_id)
+            for row in (row for rows in data.values() for row in rows.values()):
+                row.setdefault("at", row["indexed_at"])
+            write_json(self.state_file, data)
 
     def _opened(self) -> None:
         """Wait a while for the store, as for a model. One that did not open is tried again."""

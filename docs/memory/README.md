@@ -283,17 +283,18 @@ searched. Sending some layers to the server and others to the local service is #
 1. **Update a server first or last, as you like**: each version's commands search and push to the other's.
 2. **Restart your IDEs** once `cortex-memory` is updated. A relay left open on 1.11 names no model: it gets
    the service's, and is refused when that one is external.
-3. **The first start moves the index**, each model in a folder of its own: nothing is embedded again, and it
+3. **The first start moves the embedded index**, each model in a folder of its own: nothing is embedded again, and it
    takes about a minute for 9,000 chunks. A search that waits 30 seconds for it says so. The old folder goes
    once every copy is in place, so the disk holds both for that time.
 4. **`--drop-stale` keeps every collection** whose sources were not read again since the update.
 
-**To go back to 1.11**, stop the service and install 1.11. It finds no index:
+**To go back to 1.11**, stop the service and install 1.11. On a qdrant server, it finds its collections as they
+were. Embedded, it finds no index:
 - on your machine, it reads the sources again at the next `cortex-memory index`;
 - on a server, its record still says that each source is up to date: run
   `cortex-memory index --drop-source <id>` for each, then push again.
 
-Updated once more, the service takes what 1.11 wrote meanwhile, source by source.
+Updated once more, a server takes each source that was pushed meanwhile, and your machine reads its own again.
 
 ## Versions
 

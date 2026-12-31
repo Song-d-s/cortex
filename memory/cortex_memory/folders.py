@@ -20,13 +20,15 @@ import uuid
 from contextlib import contextmanager
 from itertools import islice
 from pathlib import Path
-from typing import Dict, Iterator, List, Optional
+from typing import Dict, Iterator, List, Mapping, Optional, Set, Tuple
 
 from cortex_core.vectors import CollectionInfo, Filter, Match, VectorStoreError
 
 ABOUT = "collection.json"
 OLD = "qdrant"                            # 1.11's one folder, for every collection
 BATCH = 256
+#: What a server records, by collection: each source, by id and ref, and whether 1.11 wrote it since the copy.
+Records = Mapping[str, Mapping[Tuple[str, str], bool]]
 
 
 class Folder:
@@ -163,11 +165,14 @@ class Folders:
     def close(self) -> None:
         self.rest(0.0)
 
-    def prepare(self) -> None:
+    def prepare(self, records: Optional[Records] = None, moved=lambda untaken: None) -> None:
         """Copy the collections of 1.11's one folder, each into its own, vectors included: nothing is
         embedded. Each copy is written beside, then renamed: one cut short is started again. The old folder
         goes once every copy is in place and opens, at once: one found beside the copies is 1.11's, which ran
-        again since."""
+        again since.
+
+        A server gives its ``records``, and is told by ``moved``, before the old folder goes, which sources are
+        to be pushed again. Without them, locally, the copies stay as they are: their sources are read again."""
         for left in self.root.glob(".*.copy"):
             shutil.rmtree(left)
         for left in self.root.glob(".*.gone"):
@@ -176,18 +181,22 @@ class Folders:
             return
         from .qdrant_store import QdrantVectorStore
         old = QdrantVectorStore(path=str(self.root / OLD))
+        untaken: Set[Tuple[str, str]] = set()
         try:
-            infos = old.collections()
+            infos, copied = old.collections(), self.collections()
             for info in infos:
                 place = self._at(info.name)
                 if place.about() is None:
                     self._copy(old, info, place.path)
-                else:
-                    self._take(old, info)
+                elif records is not None:
+                    untaken |= self._take(old, info, records.get(info.name, {}))
+            for info in copied if records is not None else ():
+                self._keep(info.name, {key for key in records.get(info.name, {}) if (info.name, key[0]) not in untaken})
         finally:
             old.close()
         for info in infos:
             self.count(info.name)
+        moved(untaken)
         self._remove(self.root / OLD)
 
     def _remove(self, path: Path) -> None:
@@ -196,15 +205,25 @@ class Folders:
         os.replace(path, gone)
         shutil.rmtree(gone, ignore_errors=True)
 
-    def _take(self, old, info: CollectionInfo) -> None:
-        """Each source that 1.11 wrote since the copy, in place of the copy's. The others stay: 1.11 started
-        from nothing, and holds only what it read or was pushed."""
-        for source, ref in sorted({(p["source"], p["ref"]) for _, p in old.points(info.name)}):
+    def _take(self, old, info: CollectionInfo, records: Mapping[Tuple[str, str], bool]) -> Set[Tuple[str, str]]:
+        """Each source that 1.11 recorded since the copy, in place of the copy's: it records one once its push
+        is whole. The others stay: 1.11 started from nothing, and may hold a part of them. Gives those it could
+        not take, since hybrid search was on in one of the two and off in the other."""
+        written = [key for key, since in records.items() if since]
+        if self._at(info.name).about()["sparse"] != info.sparse:
+            return {(info.name, source) for source, _ in written}
+        for source, ref in written:
             where = Filter((Match("source", source), Match("ref", ref)))
             self.delete(info.name, where=where)
             points = iter(old.read(info.name, where))
             while batch := list(islice(points, BATCH)):
                 self.upsert(info.name, batch)
+        return set()
+
+    def _keep(self, name: str, keys: Set[Tuple[str, str]]) -> None:
+        """Of a copy, the sources recorded, at their ref: 1.11 may have dropped one, or taken it at another."""
+        for source, ref in {(p["source"], p["ref"]) for _, p in self.points(name)} - keys:
+            self.delete(name, where=Filter((Match("source", source), Match("ref", ref))))
 
     def _copy(self, old, info: CollectionInfo, place: Path) -> None:
         beside = Folder(self.root / f".{place.name}.copy")
