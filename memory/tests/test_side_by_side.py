@@ -76,6 +76,19 @@ class WorkerTest(unittest.TestCase):
         with self.assertRaisesRegex(EmbedderError, "nowhere is not one of the local models"):
             Worker(ModelSettings("local", "nowhere", 0), "off", "")
 
+    def test_one_killed_while_it_answers_leaves_nobody_waiting(self):
+        cut = ("import json, sys, time\nsys.stdin.readline()\n"
+               "print(json.dumps([0, {'model_id': 'm', 'dimension': 2, 'sparse': False}, None]), flush=True)\n"
+               "sys.stdin.readline()\nprint('[1, [[0.25, 0.', end='', flush=True)\n%s")
+        for name, end in (("killed", "import os; os._exit(9)"), ("no answer at all", "print('?', flush=True); time.sleep(60)")):
+            with self.subTest(name), mock.patch.object(
+                    subprocess, "Popen", lambda _, **given: real([sys.executable, "-c", cut % end], **given)):
+                worker = self.worker()
+                asked = worker._send(("embed_documents", ["a"]))
+                with self.assertRaisesRegex(EmbedderError, "process ended"):
+                    asked.result(timeout=20)
+                self.assertFalse(worker.alive, "the next call starts another")
+
     def test_its_process_shows_no_key_and_no_token(self):
         given = ModelSettings("openai-compatible", "m", 512, "http://127.0.0.1:9", key="sk-SECRET")
         started = []

@@ -17,6 +17,7 @@ import sys
 import threading
 import time
 from concurrent.futures import Future, ThreadPoolExecutor
+from contextlib import suppress
 from dataclasses import asdict
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
@@ -144,19 +145,25 @@ class Worker:
         return EmbedderError("the model's process ended, as when the machine lacks memory: ask again, and it starts again")
 
     def _listen(self) -> None:
-        for line in self._process.stdout:
-            number, result, error = json.loads(line)
+        try:
+            for line in self._process.stdout:
+                number, result, error = json.loads(line)
+                with self._lock:
+                    future = self._asked.pop(number)
+                if error is None:
+                    future.set_result(result)
+                else:
+                    future.set_exception(EmbedderError(error))
+        except (ValueError, KeyError):                         # an answer cut short: it was killed as it wrote
+            pass
+        finally:                                               # whatever happened, nobody waits for ever
+            with suppress(OSError):                            # Windows refuses, of one that is ending
+                self._process.kill()
+            self._process.wait()
             with self._lock:
-                future = self._asked.pop(number)
-            if error is None:
-                future.set_result(result)
-            else:
-                future.set_exception(EmbedderError(error))
-        self._process.wait()
-        with self._lock:
-            left, self._asked = list(self._asked.values()), {}
-        for future in left:
-            future.set_exception(self._ended())
+                left, self._asked = list(self._asked.values()), {}
+            for future in left:
+                future.set_exception(self._ended())
 
     def ask(self, method: str, argument: Any = None) -> Any:
         return self._send((method, argument)).result()
