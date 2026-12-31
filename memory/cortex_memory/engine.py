@@ -368,6 +368,11 @@ class Engine:
         if not model.loaded:
             raise EmbedderError(f"the model {model.id} failed to load — {model.failure}; once that is put right, ask again")
 
+    @staticmethod
+    def _why(model: Model) -> str:
+        """Why the sources of a model that failed do not answer, though another may hold them."""
+        return f"its model {model.id} failed to load — {model.failure}"
+
     @contextmanager
     def ready(self, model: Optional[Model] = None, *, background: bool = False) -> Iterator[Indexer]:
         """The model's indexer, once it is loaded: a request waits for it a while, what runs in the
@@ -650,7 +655,7 @@ class Engine:
                 first |= {collection} & {wanted.collection}
                 continue
             away += [wanted] if found is wanted or wanted.broken else []
-            why = f"its model {wanted.id} failed to load — {wanted.failure}" if wanted.broken else \
+            why = self._why(wanted) if wanted.broken else \
                 f"its model {found.id} is {found.state}" if found else "it was not pushed again since the change of model"
             row = indexing.setdefault(key, {
                 "id": source.id, "ref": source.ref, "role": role, "alias": alias, "model": wanted.id, "done": None,
@@ -763,7 +768,8 @@ class Engine:
                 continue                                         # never pushed
             at = collection or wanted.collection
             row = {"id": source.id, "ref": source.ref, "role": role, "alias": alias, "wanted": wanted.id,
-                   "model": self._model_id(collection) if collection and not wanted.broken else ""}   # the one that answers
+                   "model": self._model_id(collection) if collection and not wanted.broken else "",      # the one that answers
+                   "error": self._why(wanted) if wanted.broken else ""}
             for cls in CLASSES:
                 row[cls] = self.store.count(at, Filter((
                     Match("source", source.id), Match("ref", source.ref), Match("class", cls)))) if at in there else 0

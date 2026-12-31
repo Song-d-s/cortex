@@ -2,6 +2,8 @@
 of its own, loaded when a call names it and let go once unused; and an index of 1.11, moved with nothing
 embedded again."""
 
+import contextlib
+import io
 import json
 import os
 import re
@@ -22,7 +24,7 @@ from test_background import RULES, guide, ticking
 from test_change_of_model import FIRST, SECOND, Listening
 
 from cortex_core.vectors import Filter, Match, VectorStoreError
-from cortex_memory import engine as engine_module, folders
+from cortex_memory import cli, engine as engine_module, folders
 from cortex_memory.embedders import EmbedderError
 from cortex_memory.engine import Engine, Loading, Refused
 from cortex_memory.folders import ABOUT, OLD, Folders
@@ -455,6 +457,22 @@ class EngineTest(FolderCase):
                 self.assertEqual(built.call_count, 1, "not at once")
             time.sleep(0.6)
             self.assertEqual(self.found(engine, rules, None)[0], {FIRST})
+
+    def test_status_says_why_a_source_does_not_answer_once_its_model_rests_too(self):
+        rules, engine = self.source("rules", RULES), self.engine()
+        self.found(engine, rules, None)
+        engine.rest(0)
+        with mock.patch.object(engine_module, "build_embedder", side_effect=EmbedderError("no network")), \
+                self.assertRaisesRegex(EmbedderError, "no network"):
+            self.found(engine, rules, None)
+        engine.rest(0)
+        data, said = engine.status([rules]), io.StringIO()
+        self.assertIn("no network", data["model_state"])
+        with mock.patch.multiple(cli, connect=lambda _: mock.Mock(request=lambda *_, **__: data), _sources=lambda *_: []), \
+                contextlib.redirect_stdout(said):
+            cli.cmd_status(engine.settings, mock.Mock(json=False))
+        self.assertIn("does not answer: its model", said.getvalue())
+        self.assertNotIn("change of model", said.getvalue())
 
     def test_one_whose_collection_does_not_open_leaves_no_process(self):
         rules, engine, started = self.source("rules", RULES), self.engine(), []

@@ -45,7 +45,8 @@ class Model:
 
     @property
     def state(self) -> str:
-        return f"failed: {self.failure}" if self._state == "failed" else self._state
+        """One that failed says why until it is tried again, though it left the list of those in memory."""
+        return f"failed: {self.failure}" if self.failure and self._state in ("failed", "not in memory") else self._state
 
     @property
     def out(self) -> bool:

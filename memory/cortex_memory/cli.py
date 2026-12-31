@@ -240,7 +240,9 @@ def cmd_status(settings, args) -> int:
         echo(f"  {s['id']} [{role or '—'}] {s['ref'] or 'spec'}: {s['cascade']} cascade, {s['docs']} docs"
              + (f", at {s['commit'][:12]}" if s.get("commit") else "")
              + (f", indexed {s['indexed_at']}" if s.get("indexed_at") else ", not indexed yet"))
-        if s.get("model") != s.get("wanted") and s.get("indexed_at"):
+        if s.get("error"):
+            echo(f"    does not answer: {s['error']}")
+        elif s.get("model") != s.get("wanted") and s.get("indexed_at"):
             echo(f"    not {'pushed' if data['mode'] == 'server' else 'read'} again since the change of model: "
                  + (f"{s['model']} answers for it" if s["model"] else "no model here answers for it"))
         if s.get("skipped", {}).get("count"):
