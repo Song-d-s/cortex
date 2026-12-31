@@ -27,6 +27,8 @@ def run(settings: Settings, cwd: Path) -> int:
     held = [connect(settings)]               # joins the service, or starts it, now: not at the first call
 
     def request(path: str, body: Dict[str, Any], timeout: float) -> Any:
+        if "key" in body.get("model", {}):   # a key goes to the service alone, which is found again first
+            held[0] = connect(settings)
         try:
             return held[0].request("POST", path, body, timeout=timeout)
         except ClientError as error:
