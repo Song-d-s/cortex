@@ -225,7 +225,7 @@ class LocalTest(ChangeCase):
         models, reading = self.found(changed, rules, slow)
         self.assertEqual(models, {"rules": {SECOND}})
         self.assertIn("its files are gone", reading["slow"]["error"])
-        self.assertTrue(any("its files are gone" in line for line in changed.status()["warnings"]))
+        self.assertTrue(any("its files are gone" in line for line in changed.status([rules, slow])["warnings"]))
 
     def test_status_names_the_sources_not_read_again(self):
         rules, slow = self.source("rules", RULES), self.source("slow", guide(100))
@@ -459,6 +459,34 @@ class ServerTest(ChangeCase):
         write(path.parent, {path.name: json.dumps(state)})
         self.service(64, server=True)
         self.assertEqual((self.store.count(ours), json.loads(path.read_text(encoding="utf-8"))[ours]), (0, {}))
+
+    def test_the_previous_model_is_not_waited_for_once_the_new_one_failed(self):
+        self.pushed(self.service(server=True), "slow", guide(5))
+        changed, asked, both = self.service(64, server=True, load_it=False), [], threading.Event()
+
+        def gone(model, settings):
+            asked.append(model.window)
+            if model.window == 64:
+                both.wait(20)
+                raise EmbedderError("its files are gone")
+            both.set()
+            time.sleep(4)
+            return built(model, settings)
+        with mock.patch.object(engine_module, "build_embedder", gone):
+            for loaded in ([64, 128], [64]):                   # the second time it is known, and tried again
+                asked.clear()
+                changed.default._again, began = 0.0, time.monotonic()
+                with self.assertRaisesRegex(EmbedderError, "its files are gone"):
+                    self.found(changed, {"id": "slow"})
+                self.assertLess(time.monotonic() - began, 3)
+                self.assertEqual(sorted(asked), sorted(loaded))
+                for model in changed.models.values():
+                    model.wait()
+                    model.rest(0.0)
+        changed.default._again = 0.0                           # its files are back: the previous one answers again
+        with mock.patch.object(engine_module, "build_embedder", side_effect=lambda *given: time.sleep(0.5) or built(*given)), \
+                mock.patch.object(engine_module, "REFRESH_WAIT", 5.0):
+            self.assertEqual(self.found(changed, {"id": "slow"}), ({"slow": {FIRST}}, {}))
 
     def test_a_model_that_no_source_can_be_answered_with_is_not_waited_for(self):
         write(self.base, {"models.toml": '[[model]]\nsources = ["rules"]\nembedder = "testing"\nwindow = 32\n'})

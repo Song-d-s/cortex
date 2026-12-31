@@ -499,14 +499,15 @@ class Engine:
             source = row and Source(source.id, row["kind"], "", row["ref"], row.get("spec_version", ""))
         return source, name if name == wanted.collection or usable else ""
 
-    def _needed(self, keys: Iterable[Tuple[str, str]]) -> Set[str]:
+    def _needed(self, keys: Iterable[Tuple[str, str]], *, counted: bool = True) -> Set[str]:
         """The collections that read one of the sources last: another holds nothing of it that is newer. Of a
-        source that none is known to hold whole, as each just after 1.11, those that hold something."""
+        source that none is known to hold whole, as each just after 1.11, those that hold something: each is
+        opened to be ``counted``."""
         found, there = set(), [info.name for info in self.store.collections()]
         for key in keys:
             at = {name: rows[key]["at"] for name, rows in self.holdings().items() if key in rows}
             found |= {name for name in at if at[name] == max(at.values())} if at else {
-                name for name in there if self.store.count(name, Filter((Match("source", key[0]), Match("ref", key[1]))))}
+                name for name in there if counted and self.store.count(name, Filter((Match("source", key[0]), Match("ref", key[1]))))}
         return found
 
     def _forget(self, gone=lambda key: True, *, collection: str = "") -> None:
@@ -727,21 +728,28 @@ class Engine:
         waits for but one that another answers for meanwhile, or that was never read. Locally, a model that
         failed refuses the search, since the call named it; one that still loads, when no other answers. On a
         server, it holds back only the sources that are to be read with it."""
-        for _, _, _, model in sources:
+        wanted = {model for *_, model in sources}
+        for model in wanted:
             model.start()
         self._opened()
+        for model in wanted:
+            if model.broken:                                    # it is tried again
+                model.wait(began + REFRESH_WAIT - time.monotonic())
         holdings, others, alone, unread = self.holdings(), set(), set(), set()
         for source, _, _, model in sources:
             held, collection = self._place(source, holdings, model)
             if collection and collection != model.collection:
-                others.add(self._answering(collection, model).start())
+                if not model.broken:                            # else it would answer nothing
+                    others.add((self._answering(collection, model).start(), model))
             elif held is not None:                              # else never pushed: nothing waits for it
                 (alone if collection else unread).add(model)
         if not others and not alone:                            # nothing answers: it is worth the wait
             alone = unread
-        for model in others:                                    # started with the wanted ones: they load side by side
-            model.wait(began + MODEL_WAIT - time.monotonic())
-        for model in {model for *_, model in sources}:
+        for model, instead_of in others:                        # started with the wanted ones: they load side by side
+            while not instead_of.broken and (left := began + MODEL_WAIT - time.monotonic()) > 0:
+                if model.wait(min(left, 0.1)):
+                    break
+        for model in wanted:
             model.wait(began + (MODEL_WAIT if model in alone else REFRESH_WAIT) - time.monotonic())
             if not self.server and (not others or model.broken):
                 self._refuse(model)
@@ -798,7 +806,8 @@ class Engine:
         data["indexing"] = list(indexing.values())
         known = [(*row, self._wanted(row[0], given)) for row in self._all_sources()]
         current = {named.collection, *(row[-1].collection for row in known)}
-        needed = current | self._needed(map(self._key, (row[0] for row in known)))
+        needed = current | self._needed(self._key(row[0]) for row in known) | self._needed(
+            (self._key(row[0]) for row in wired), counted=False)
         infos = self.store.collections()
         for info in infos:
             data["collections"].append({"name": info.name, "model": info.model_id, "points": info.points,
@@ -812,8 +821,8 @@ class Engine:
                     "drop it on the qdrant server once no machine uses it" if self.settings.qdrant_url
                     else "nothing reads it any more" if self.server
                     else "`cortex-memory index --drop-stale` drops it"))
-        data["warnings"] += [f"{entry.id} did not load, and the sources that only it holds do not answer — {entry.failure}"
-                             for entry in list(self.models.values()) if entry is not named and entry.state.startswith("failed")]
+        data["warnings"] += [f"{entry.id} did not load, and its sources do not answer — {entry.failure}" for entry in
+                             list(self.models.values()) if entry is not named and entry.broken and entry.collection in needed]
         there, gone = {info.name for info in infos}, self._without_text()
         for source, role, alias, wanted in wired or known:
             lost, (source, collection) = gone.get(source.id), self._place(source, holdings, wanted)

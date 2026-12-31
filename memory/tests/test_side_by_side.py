@@ -598,6 +598,15 @@ class EngineTest(FolderCase):
         engine, slow = self.engine(), self.source("slow", guide(30))
         tasks = [engine.index_local(str(self.base), [slow], model=model) for model in (SMALL, LARGE)]
         wait_until(lambda: all(task.state != "running" for task in tasks))
+        warned, = engine.status([rules])["warnings"]
+        self.assertTrue(warned.startswith(f"{SECOND} did not load, and its sources do not answer"), warned)
+        with mock.patch.object(engine_module, "build_embedder", side_effect=EmbedderError("no such model")), \
+                self.assertRaisesRegex(EmbedderError, "no such model"):
+            engine.search("x", [rules], model={"embedder": "testing", "window": 32})
+        self.assertEqual(engine.status([rules])["warnings"], [warned], "none of a model that no source waits for")
+        engine.store.rest(0)
+        engine.status([self.source("never", RULES)])
+        self.assertEqual([folder.path.name for folder in engine.store._folders.values() if folder.store], [], "none is opened")
         self.assertEqual([(task.state, task.error, task.reports[0]["added"]) for task in tasks], [("done", "", 30)] * 2)
         self.assertEqual({info.points for info in engine.store.collections()}, {30})
 
