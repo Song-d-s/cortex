@@ -37,6 +37,9 @@ class Folder:
         self.used = 0.0
 
     def about(self) -> Optional[dict]:
+        """What it says it holds; nothing when qdrant's own folder is not there."""
+        if not (self.path / "qdrant").is_dir():
+            return None
         try:
             return json.loads((self.path / ABOUT).read_text(encoding="utf-8"))
         except (OSError, ValueError):
@@ -146,7 +149,7 @@ class Folders:
         with self._held(name) as folder:
             folder.close()
             if folder.path.is_dir():
-                shutil.rmtree(folder.path)
+                self._remove(folder.path)
 
     # -- their life ----------------------------------------------------------------------------
 

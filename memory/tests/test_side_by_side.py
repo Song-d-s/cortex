@@ -165,6 +165,26 @@ class FoldersTest(FolderCase):
         killed.drop_collection(first.collection)
         self.assertEqual([info.name for info in killed.collections()], [second.collection])
 
+    def test_a_removal_cut_short_leaves_no_half_of_a_collection(self):
+        store = Folders(self.base)
+        self.addCleanup(store.close)
+        first, second = self.filled(store, 64, RULES), self.filled(store, 128, guide(3))
+        with mock.patch.object(shutil, "rmtree") as held:           # a file that another program holds, on Windows
+            store.drop_collection(first.collection)
+        self.assertEqual(held.call_count, 1)
+        self.assertEqual([info.name for info in store.collections()], [second.collection])
+        store.close()
+        again = Folders(self.base)
+        self.addCleanup(again.close)
+        again.prepare()
+        self.assertEqual([path.name for path in self.base.iterdir()], [again.path(second.collection).name])
+        again.close()
+        shutil.rmtree(again.path(second.collection) / "qdrant")     # by hand
+        again.prepare()
+        self.assertEqual(again.collections(), [])
+        self.assertEqual(self.filled(again, 128, guide(3)).collection, second.collection, "made again")
+        self.assertEqual(again.count(second.collection), 3)
+
     def old(self):
         """1.11's one folder, with two collections."""
         from cortex_memory.qdrant_store import QdrantVectorStore
