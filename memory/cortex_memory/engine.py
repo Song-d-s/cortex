@@ -227,6 +227,7 @@ class Engine:
         self.closed = threading.Event()
         self.ids: Dict[str, str] = {}                            # each collection's model, as the store records it
         self.models: Dict[ModelSettings, Model] = {}
+        self.apart: Set[Model] = set()                           # let go as a call took them, and another has their place
         self.source_models = source_models(settings) if server else {}
         self.default = self._entry(model_of(settings))           # of a call that names none, and of a server
 
@@ -248,10 +249,14 @@ class Engine:
     def rest(self, unused: float) -> None:
         """Let go of the models and the stores that nothing used for ``unused`` seconds, and of their keys."""
         for wanted, model in list(self.models.items()):
-            if model.rest(unused) and model is not self.default:
+            kept = model is self.default or wanted in self.source_models.values() or model.broken and not wanted.key
+            if model.rest(unused) and not kept:                # one that failed still says why, but keeps no key
                 with self.lock:                                # a call may have started it again as its process ended
                     if model.out and self.models.get(wanted) is model:
                         del self.models[wanted]
+        for model in list(self.apart):
+            if model.rest(unused):
+                self.apart.discard(model)
         if isinstance(self.store, Folders):
             self.store.rest(unused)
         gc.collect()
@@ -316,7 +321,8 @@ class Engine:
     def _load(self, model: Model) -> Indexer:
         self._prepare()
         with self.lock:                                        # let go between its call and here: `rest` finds it again
-            self.models.setdefault(model.wanted, model)
+            if self.models.setdefault(model.wanted, model) is not model:
+                self.apart.add(model)
         embedder, sparse = build_embedder(model.wanted, self.settings)
         try:
             indexer = Indexer(self.store, embedder, sparse)
@@ -332,7 +338,7 @@ class Engine:
     def close(self) -> None:
         self.closed.set()
         self.turns.close()
-        for model in list(self.models.values()):
+        for model in [*self.models.values(), *self.apart]:
             model.rest(0.0)
         if self.store is not None:
             try:

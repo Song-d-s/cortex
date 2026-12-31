@@ -3,6 +3,7 @@ of its own, loaded when a call names it and let go once unused; and an index of 
 embedded again."""
 
 import contextlib
+import dataclasses
 import io
 import json
 import os
@@ -481,6 +482,19 @@ class EngineTest(FolderCase):
         self.assertIsNotNone(process.poll())
         self.assertEqual(list(engine.models), [engine.default.wanted])
 
+    def test_two_calls_that_take_a_model_as_it_is_let_go_leave_no_process(self):
+        engine = self.engine()
+        one = engine._entry(stand_in(SECOND, testing=True))
+        engine.rest(0)
+        other = engine._entry(one.wanted)
+        self.assertIsNot(one, other)
+        for model in (other, one):
+            model.start().wait()
+        processes = [model._indexer.embedder._process for model in (one, other)]
+        engine.rest(0)
+        self.assertTrue(all(process.poll() is not None for process in processes))
+        self.assertFalse(engine.apart)
+
     def test_a_model_called_as_its_process_ends_is_not_forgotten(self):
         rules, engine = self.source("rules", RULES), self.engine()
         self.found(engine, rules, SMALL)
@@ -539,6 +553,38 @@ class EngineTest(FolderCase):
             cli.cmd_status(engine.settings, mock.Mock(json=False))
         self.assertIn("does not answer: its model", said.getvalue())
         self.assertNotIn("change of model", said.getvalue())
+
+    def test_status_says_so_of_a_model_that_is_not_the_service_s_and_keeps_no_key(self):
+        rules, engine = self.source("rules", RULES), self.engine()
+        self.found(engine, rules, SMALL)
+        engine.rest(0)
+        with mock.patch.object(engine_module, "build_embedder", side_effect=EmbedderError("no network")):
+            with self.assertRaisesRegex(EmbedderError, "no network"):
+                self.found(engine, rules, SMALL)
+            keyed = engine._entry(dataclasses.replace(stand_in(SECOND, testing=True), window=8, key="sk-SECRET")).start()
+            keyed.wait()
+        engine.source_models = {"other": keyed.wanted}              # a server's file names it: it holds the key anyway
+        engine.rest(0)
+        self.assertIn(keyed.wanted, engine.models)
+        engine.source_models = {}
+        engine.rest(0)
+        self.assertIn("no network", engine.status([rules], model=SMALL)["sources"][0]["error"])
+        self.assertNotIn("SECRET", "".join(wanted.key for wanted in engine.models))
+
+    def test_status_says_so_of_a_previous_model_too(self):
+        rules, engine = self.source("rules", RULES), self.engine()
+        self.found(engine, rules, None)
+        engine.rest(0)
+
+        def built_or_not(model, settings):
+            if model == engine.default.wanted:
+                raise EmbedderError("no network")
+            return built(model, settings)
+        with mock.patch.object(engine_module, "build_embedder", built_or_not):
+            engine._entry(engine.default.wanted).start().wait()
+        row = engine.status([rules], model=SMALL)["sources"][0]
+        self.assertEqual((row["model"], row["wanted"]), ("", SECOND))
+        self.assertIn(f"its model {FIRST} failed to load", row["error"])
 
     def test_one_whose_collection_does_not_open_leaves_no_process(self):
         rules, engine, started = self.source("rules", RULES), self.engine(), []
