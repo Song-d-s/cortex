@@ -2,11 +2,13 @@
 whole, the wanted one first, and never by an external model in place of another."""
 
 import contextlib
+import dataclasses
 import io
 import json
 import threading
 import time
 import unittest
+import uuid
 from dataclasses import asdict
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from unittest import mock
@@ -328,14 +330,14 @@ class ExternalTest(ChangeCase):
 
 
 class ServerTest(ChangeCase):
-    def push(self, engine, name, files, ref="main"):
+    def push(self, engine, name, files, ref="main", commit="c1"):
         from cortex_memory.indexer import sections_of
         from cortex_memory.sources import Source, select, working_tree
         given = self.source(name, files)
         tree = working_tree(Source(name, "local", given["root"], given["ref"]))
         sections = [{"path": s.path, "heading": list(s.heading), "occurrence": s.occurrence, "cls": s.cls,
                      "hash": s.hash, "text": s.text} for s in sections_of(tree, select(tree, None))]
-        return engine.push({"source": {"id": name, "kind": "git", "ref": ref}, "commit": "c1", "sections": sections})
+        return engine.push({"source": {"id": name, "kind": "git", "ref": ref}, "commit": commit, "sections": sections})
 
     def pushed(self, engine, name, files, **kwargs):
         task = self.push(engine, name, files, **kwargs)
@@ -401,6 +403,62 @@ class ServerTest(ChangeCase):
         with mock.patch.object(engine_module, "build_embedder",
                                side_effect=lambda *given: time.sleep(1) or built(*given)):
             self.assertEqual(self.found(changed, {"id": "slow"}), ({"slow": {FIRST}}, {}))
+
+    def test_a_push_to_1_11_since_is_what_answers_until_the_next(self):
+        write(self.base, {"models.toml": '[[model]]\nsources = ["rules"]\nembedder = "testing"\nwindow = 64\n'})
+        own = {"CORTEX_MEMORY_SOURCE_MODELS": str(self.base / "models.toml")}
+        rules, path = {"id": "rules"}, self.base / "shared/state.json"
+        for changed in (dict(window=64), own):
+            with self.subTest(changed=changed):
+                write(path.parent, {path.name: "{}"})
+                for info in self.store.collections():
+                    self.store.drop_collection(info.name)
+                self.pushed(self.service(server=True, **changed), "rules", {"docs/a.md": "# A\n\nThe second text.\n"})
+                self.pushed(self.service(server=True), "rules", {"docs/a.md": "# A\n\nThe third text.\n"}, commit="c3")
+                state = json.loads(path.read_text(encoding="utf-8"))
+                del state[self.service(server=True, load_it=False).default.collection]["rules"]["at"]          # by 1.11
+                write(path.parent, {path.name: json.dumps(state)})
+                again = self.service(server=True, load_it=False, **changed)
+                with mock.patch.object(Engine, "_moved", side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
+                    again._prepare()                           # cut short: taken again
+                for _ in range(2):                             # and as well after a restart
+                    again = self.service(server=True, **changed)
+                    self.assertEqual([hit["text"] for hit in again.search("text", [rules])["hits"]], ["The third text."])
+                    row, = again.status()["sources"]
+                    self.assertEqual((row["model"], row["wanted"]), (FIRST, SECOND))
+                    self.assertEqual(sorted(info.points for info in self.store.collections()), [0, 1])
+                self.pushed(again, "rules", {"docs/a.md": "# A\n\nThe fourth text.\n"}, commit="c4")
+                again = self.service(server=True, **changed)
+                self.assertEqual([hit["text"] for hit in again.search("text", [rules])["hits"]], ["The fourth text."])
+
+    def test_a_push_to_1_11_since_drops_nothing_at_its_commit_nor_of_another_machine(self):
+        self.pushed(self.service(64, server=True), "rules", RULES)
+        path, elsewhere = self.base / "shared/state.json", "cortex_documents__elsewhere"
+        state = json.loads(path.read_text(encoding="utf-8"))
+        ours, = state
+        self.store.ensure_collection(elsewhere, model_id="openai-compatible:elsewhere/m@512", dimension=4, sparse=False)
+        theirs = [dataclasses.replace(point, id=str(uuid.uuid4()), payload={**point.payload, "ref": "local:theirs"})
+                  for point in self.store.read(ours)]
+        self.store.upsert(ours, theirs)
+        held = self.store.count(ours)
+        for commit, left in (("c1", held), ("c2", held - len(theirs))):
+            state[elsewhere] = {"rules": {k: v for k, v in state[ours]["rules"].items() if k != "at"} | {"commit": commit}}
+            write(path.parent, {path.name: json.dumps(state)})
+            again = self.service(64, server=True)
+            self.assertEqual((list(self.found(again, {"id": "rules"}, query="a merge")[0]), self.store.count(ours)),
+                             (["rules"] if commit == "c1" else [], left))
+        self.assertEqual({point.payload["ref"] for point in self.store.read(ours)}, {"local:theirs"})
+
+    def test_of_two_pushes_to_1_11_since_the_last_one_counts(self):
+        self.pushed(self.service(64, server=True), "rules", RULES, commit="c2")
+        path = self.base / "shared/state.json"
+        state = json.loads(path.read_text(encoding="utf-8"))
+        (ours, rows), = state.items()
+        for name, commit, when in (("last", "c3", "2027-01-02"), ("first", "c2", "2027-01-01")):        # with two models
+            state[name] = {"rules": {**{k: v for k, v in rows["rules"].items() if k != "at"}, "commit": commit, "indexed_at": when}}
+        write(path.parent, {path.name: json.dumps(state)})
+        self.service(64, server=True)
+        self.assertEqual((self.store.count(ours), json.loads(path.read_text(encoding="utf-8"))[ours]), (0, {}))
 
     def test_a_model_that_no_source_can_be_answered_with_is_not_waited_for(self):
         write(self.base, {"models.toml": '[[model]]\nsources = ["rules"]\nembedder = "testing"\nwindow = 32\n'})

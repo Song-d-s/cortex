@@ -410,7 +410,7 @@ class EngineTest(FolderCase):
                 if len(calls) < nth:
                     break
                 engine.close()
-            self.assertGreater(nth, 4)
+            self.assertGreater(nth, 3)
             answer = engine.search("a text", sources)
             self.assertEqual([(hit["source"], hit["text"]) for hit in answer["hits"]], [answers])
             self.assertEqual([(row["id"], row["answers"], row["error"]) for row in answer["indexing"]], [(lost, False, engine_module.LOST)])

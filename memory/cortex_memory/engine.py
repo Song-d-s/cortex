@@ -267,9 +267,13 @@ class Engine:
             if self.prepared.is_set() and not self.broken:
                 return
             try:
+                if self.server:
+                    self._outdate()
                 if isinstance(self.store, Folders):
                     self.store.prepare(**dict(records=self._records(), sparse=self.settings.sparse != "off", lost=self._lost,
                                               moved=self._moved) if self.server else {})
+                if self.server:
+                    self._moved()                              # on a qdrant server, or with no folder to move
                 there = {info.name for info in self.store.collections()}
                 for name in [] if self.server else set(self.holdings()) - there:
                     self._forget(collection=name)
@@ -279,6 +283,25 @@ class Engine:
                 raise
             finally:
                 self.prepared.set()
+
+    def _outdate(self) -> None:
+        """Drop what 1.11 made older by running again: of each source it recorded, the text and the record of
+        every collection but its own, unless at the commit it recorded last. Before all that dates its records: one cut
+        short is taken again. On a qdrant server, a source's other refs are another machine's."""
+        with self.lock:
+            data = self.state()
+            since = {sid: (row["ref"], row["commit"]) for sid, row in sorted(
+                (item for rows in data.values() for item in rows.items() if "at" not in item[1]),
+                key=lambda item: item[1]["indexed_at"])}
+            older = [(name, sid) for name, rows in data.items() for sid, row in rows.items()     # a spec has no commit
+                     if "at" in row and sid in since and (row["ref"], row["commit"]) != since[sid]]
+            there = {info.name for info in self.store.collections()} if older else ()
+            for name, sid in older:
+                if name in there:
+                    self.store.delete(name, where=Filter((Match("source", sid), Match("ref", data[name][sid]["ref"]))))
+                del data[name][sid]
+            if older:
+                write_json(self.state_file, data)
 
     def _records(self) -> Records:
         """What this server records, for the folder that 1.11 left: a record of 1.11 has no ``at``."""
@@ -298,9 +321,11 @@ class Engine:
         """Every record is this version's now."""
         with self.lock:
             data = self.state()
-            for row in (row for rows in data.values() for row in rows.values()):
-                row.setdefault("at", row["indexed_at"])
-            write_json(self.state_file, data)
+            undated = [row for rows in data.values() for row in rows.values() if "at" not in row]
+            for row in undated:
+                row["at"] = row["indexed_at"]
+            if undated:
+                write_json(self.state_file, data)
 
     def _opened(self) -> None:
         """Wait a while for the store, as for a model. One that did not open is tried again."""

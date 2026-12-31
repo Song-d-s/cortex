@@ -294,9 +294,12 @@ were. Embedded, it finds no index:
 - on a server, its record still says that each source is up to date: run
   `cortex-memory index --drop-source <id>` for each, then push again.
 
-Updated once more, a server takes each source that was pushed meanwhile, and your machine reads its own again.
-If hybrid search was turned on or off meanwhile, some of a server's sources are to be pushed again: `status`
-names them.
+Updated once more, a server takes each source that was pushed meanwhile, as 1.11 served it, whatever the model
+it has in 1.12. If 1.11's model was an external one that 1.12 does not use, a source pushed at a new commit does
+not answer until it is pushed again. Your machine reads its own again. If hybrid search was turned on or off
+meanwhile, some of a server's sources are to be pushed again: `status` names them. When nothing was pushed to
+1.11 meanwhile, `status` names none, and the index refuses each push until the setting is put back
+([#484](https://github.com/xod-labs/cortex/issues/484)).
 
 ## Versions
 
