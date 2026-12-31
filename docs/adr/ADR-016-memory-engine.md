@@ -565,3 +565,15 @@ The text above was silent on the points below.
 - **`--drop-stale` drops the collections that read none of the sources last**, but that of the command's model (§3.4 dropped every other model's). With several models, those are in use: a project's own sources keep its model's. After a change of model, the previous one's goes once every source has moved.
 - **A server's file** has one `[[model]]` table for each model, with its `sources`. A key is refused in it: `key_env` or `key_file` names where it is. One whose model fails holds back no source of another.
 - **`status` loads no model**, and gives each one's memory.
+
+### 2026-12-31 — after the first review of 1.12.0
+
+What a dropped model gives back, measured on the service's engine (`memory-bench dropped`): 94% on Linux, 96% on macOS, 94 to 95% on Windows. The review of the three phases then settled what follows.
+
+- **A call that names no model reaches no external one.** It is refused when the service's is external: *a call that names none gets the service's settings*, above, holds for a local model. A client of 1.12 always names its own; one of 1.11 is to be restarted.
+- **A caller that gives a key finds the service again before each call.**
+- **On a server too, a new model that failed to load is told, and the previous one does not stand in**: its sources stop answering, with the reason in their row, and the others go on. A model tried again after a failure counts as failed until it loads.
+- **A source never read holds back no search that another source can answer**: it is listed in `indexing`, and the search waits the 30 seconds for a model only when a source already read with it is asked for, or when no other answers.
+- **The folder of 1.11 goes at once, by a rename.** One found later beside the copies was written by a 1.11 that ran again: each source it holds takes the place of the copy's. The others stay, since 1.11 starts from an empty collection. A collection is dropped the same way.
+- **`--drop-stale` keeps a collection that holds something of a source which none is known to hold whole**: after 1.11, that is every source until it is read again. Two projects that share all their sources still compete: the last one read keeps its collection.
+- **A client reads a server of 1.11**, whose `status` says less.

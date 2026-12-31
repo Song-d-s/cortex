@@ -125,7 +125,10 @@ export CORTEX_MEMORY_EMBEDDER_MODEL=hotchpotch/bekko-embedding-v1-a8m
 cortex-memory index
 ```
 
-- **Set the variable where every command of the project reads it**, your IDE included.
+- **Set the variable where every command of the project reads it**, your IDE included. A command, or an
+  IDE's relay, that does not see it names the default local model: the project is then read with that one,
+  and nothing answers until it is. Where a program sees no variable, `cortex-memory mcp` takes the same
+  settings as flags, and `CORTEX_MEMORY_EMBEDDER_KEY_FILE` names the key's file.
 - **Each project may have its own model.** Every command names its model to the service, which holds
   several side by side. A source that two projects read with two models, often the spec, is embedded once
   for each.
@@ -142,8 +145,10 @@ cortex-memory index
   the new model holds it.
 - **Going back is quick.** Each model, at each window, has its own collection, and the previous one is
   kept: `cortex-memory index` then embeds only what changed since. Once your choice is made,
-  `cortex-memory index --drop-stale` removes those that read no source last: another project's stay — but on a qdrant server, where another
-  machine may use them: there, drop the collection yourself.
+  `cortex-memory index --drop-stale` removes the collections that read no source last. Another project's
+  stays, as long as one of its sources was read last with its model: when two projects share all their
+  sources, the one searched last keeps its collection, and the other's is made again at its next search.
+  On a qdrant server, which other machines may use, drop the collection yourself.
 
 ### An external embedder
 
@@ -176,11 +181,9 @@ and loading a model takes seconds, which the service pays once. Each model has i
   IDE's relay starts it again at its next call.
 - **Freshness.** Before a search, it re-reads what changed in the checkouts it is asked about, at
   most once every 30 seconds. An edit of a few sections is found by the search that follows it.
-- **Updating.** After an update of `cortex-memory`, the next command stops the older service that still
-  runs and starts its own. An IDE's relay joins the new one at its next call. The first start after 1.11
-  copies its index, each model in a folder of its own: nothing is embedded again, and it takes about a
-  minute for 9,000 chunks. A search that waits 30 seconds for it says so. The old folder goes once every
-  copy is in place, so the disk holds both for that time.
+- **Updating.** After an update that changes the service's API, as from 1.11 to 1.12, the next command stops
+  the older service and starts its own ([below](#updating-from-111)). After another, the one that runs goes
+  on until it stops: `cortex-memory stop` makes the next command start the new one.
 - **Access.**
   - It listens on `127.0.0.1` only.
   - Every request carries the bearer token from `service.json`, a file only you can read.
@@ -197,17 +200,20 @@ background, and the service does not stop before it ends.
 - **The answer says what is missing.** `--json` and the agent's tool give `indexing` beside `hits`: one row
   for each source being read, with whether it `answers`, the chunks `done` and their `total`, the
   `seconds_left` at the pace so far, and the `error` of its last read when that one failed. It is empty
-  when every source was read. `search` and `status` print the same rows as `being read: …`. A source that
-  is not being read and does not answer has a row too, with no `done` and the reason as its `error`: its
-  model is loading, or it was not pushed since a change of model.
+  when every source was read. `search` and `status` print the same rows as `being read: …`. In a search, a
+  source that is not being read and does not answer has a row too, with no `done` and the reason as its
+  `error`: its model is loading or failed to load, or it was not pushed since a change of model.
 - **Small first.** Sources take turns, about two seconds each: a re-read passes before a first read, and
   a small source before a large one. A team's rules are ready before its documentation.
 - **An index cut short** — a service stopped, a machine turned off — takes up where it was at the next
   search or `index`. No text already written is embedded again.
 - **A drop waits.** `--drop-stale` and `--drop-source` wait 10 seconds for the sources being read, then
   give up and drop nothing.
-- **A model still loading** is waited for 30 seconds. Past that, the search fails and names the model: the
-  first download takes minutes. `cortex-memory index` waits as long as it takes.
+- **A model still loading** is waited for 30 seconds. Past that, a search that no other model can answer
+  fails and names the model: the first download takes minutes. A local `cortex-memory index` waits as long
+  as it takes; a push fails too, and is to be run again.
+- **A model that failed to load** says why, and is tried again at the next call. The previous model does not
+  answer in its place: that would hide it.
 
 To declare the tools in an IDE by hand, have it run `cortex-memory mcp` in the project's folder. The
 relay passes calls to the service, so the IDE never holds the index.
@@ -266,10 +272,28 @@ models merges their lists by rank. A client names no model to a server: such a c
 - **After a force-push**, run `cortex-memory index --drop-source <id>`, then push again.
 - **A local source** is never pushed: the developer's own files, or a repository without a remote.
 - **After a change of the server's model**, each source moves at its next push. The previous local model
-  answers for it until then, and `status` names the sources not pushed again.
+  answers for it until then, and `status` names the sources not pushed again. When the new model does not
+  load, its sources stop answering and say why; those of other models go on.
 
 With `CORTEX_MEMORY_URL` set, a developer searches the server alone. Their own files are then not
 searched. Sending some layers to the server and others to the local service is #431's.
+
+## Updating from 1.11
+
+1. **Update a server first or last, as you like**: each version's commands search and push to the other's.
+2. **Restart your IDEs** once `cortex-memory` is updated. A relay left open on 1.11 names no model: it gets
+   the service's, and is refused when that one is external.
+3. **The first start moves the index**, each model in a folder of its own: nothing is embedded again, and it
+   takes about a minute for 9,000 chunks. A search that waits 30 seconds for it says so. The old folder goes
+   once every copy is in place, so the disk holds both for that time.
+4. **`--drop-stale` keeps every collection** whose sources were not read again since the update.
+
+**To go back to 1.11**, stop the service and install 1.11. It finds no index:
+- on your machine, it reads the sources again at the next `cortex-memory index`;
+- on a server, its record still says that each source is up to date: run
+  `cortex-memory index --drop-source <id>` for each, then push again.
+
+Updated once more, the service takes what 1.11 wrote meanwhile, source by source.
 
 ## Versions
 
