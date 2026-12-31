@@ -288,6 +288,8 @@ class Engine:
 
     def _load(self, model: Model) -> Indexer:
         self._prepare()
+        with self.lock:                                        # let go between its call and here: `rest` finds it again
+            self.models.setdefault(model.wanted, model)
         embedder, sparse = build_embedder(model.wanted, self.settings)
         try:
             indexer = Indexer(self.store, embedder, sparse)

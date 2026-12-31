@@ -351,6 +351,17 @@ class EngineTest(FolderCase):
         self.assertEqual([folder.store for folder in engine.store._folders.values()], [None, None])
         self.assertEqual(self.found(engine, rules, SMALL)[0], {SECOND}, "and loads again")
 
+    def test_a_model_let_go_as_a_call_takes_it_leaves_again(self):
+        engine = self.engine()
+        taken = engine._entry(stand_in(SECOND, testing=True))
+        engine.rest(0)
+        self.assertNotIn(taken, engine.models.values())
+        with engine.ready(taken) as indexer:
+            process = indexer.embedder._process
+        engine.rest(0)
+        self.assertIsNotNone(process.poll())
+        self.assertEqual(list(engine.models), [engine.default.wanted])
+
     def test_a_model_whose_process_died_starts_again(self):
         rules, engine = self.source("rules", RULES), self.engine()
         self.found(engine, rules, None)
