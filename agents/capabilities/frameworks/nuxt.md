@@ -22,14 +22,14 @@ Nuxt uses **universal rendering** (SSR on first load, hydration in the browser) 
 // nuxt.config.ts
 export default defineNuxtConfig({
   routeRules: {
-    '/': { prerender: true },                    // built once at build time
-    '/api/*': { cache: { maxAge: 60 * 60 } },    // cached server response
-    '/old-page': { redirect: { to: '/new-page', statusCode: 302 } },
+    '/': { prerender: true },      // public landing page: same HTML for everyone, so build it once
+    '/pricing': { swr: 3600 },     // rarely changes: serve the cached HTML and revalidate in the background
+    '/admin/**': { ssr: false },   // signed-in back office: nothing to index, so render only in the browser
   },
 })
 ```
 
-Nuxt-specific route rules such as `ssr`, `appMiddleware`, and `noScripts` adjust HTML rendering per route; `appMiddleware`, `redirect`, and `prerender` also affect client-side navigation.
+Nuxt-specific route rules such as `ssr`, `appMiddleware`, and `noScripts` adjust HTML rendering per route; `appMiddleware`, `redirect`, and `prerender` also affect client-side navigation, while `swr` and `isr` cache the rendered response for the given TTL.
 
 ### 2. Fetch data with the right composable
 
@@ -66,17 +66,23 @@ Files under `server/` become API routes, server routes, and server middleware un
 
 ```ts
 // server/api/items.post.ts
-import { defineHandler, readBody, setResponseStatus } from 'nuxt/server'
+import { defineHandler, readValidatedBody, setResponseStatus } from 'nuxt/server'
+import { z } from 'zod'
+
+const itemSchema = z.object({
+  id: z.string().min(1),
+  name: z.string().min(1),
+})
 
 export default defineHandler(async (event) => {
-  const body = await readBody(event)
-  // validate body at the boundary before using it
+  // rejects invalid input with a 400 whose data.issues lists the problems
+  const item = await readValidatedBody(event, itemSchema)
   setResponseStatus(event, 201)
-  return { ok: true, id: body.id }
+  return { ok: true, id: item.id }
 })
 ```
 
-Using `defineHandler`, `getQuery`, `readBody`, `getCookie`, and `setResponseStatus` from `nuxt/server` keeps handlers portable across server builders.
+`nuxt/server` ships from Nuxt 4.6 and `defineHandler` from 4.7: on 4.6 import its alias `defineEventHandler` from `nuxt/server`, and before 4.6 the module does not exist and the helpers still come from `h3`. Using `defineHandler`, `getQuery`, `readValidatedBody`, `getCookie`, and `setResponseStatus` from `nuxt/server` keeps handlers portable across server builders.
 
 For configuration, declare keys in `runtimeConfig` inside `nuxt.config.ts`:
 
