@@ -661,7 +661,8 @@ class KeyTest(FolderCase):
             done = subprocess.run(command(*args), cwd=project, env=env, capture_output=True, text=True, timeout=120)
             return done.returncode, done.stdout + done.stderr
         said = [run(given if with_its_key else plain, "status")]    # it starts the service, which may never see the variable
-        self.addCleanup(lambda: stop(json.loads((home / "service.json").read_text())["pid"]))
+        record = (home / "service.json").read_text()
+        self.addCleanup(stop, json.loads(record)["pid"])
         said += [run(given, "index"), run(given, "search", "service", "--json"), run(given, "status", "--json")]
         self.assertEqual([code for code, _ in said], [0, 0, 0, 0], said)
         self.assertEqual(set(endpoint.keys), {"Bearer sk-SECRET"})
@@ -670,6 +671,8 @@ class KeyTest(FolderCase):
         said.append(run(given, "search", "another question"))
         self.assertEqual(said[-1][0], 1)
         self.assertNotIn("SECRET", "".join(text for _, text in said))
+        self.assertNotIn("SECRET", (home / "service.json").read_text())
+        stop(json.loads(record)["pid"])                             # Windows lets nobody read what a process holds
         files = [path for path in home.rglob("*") if path.is_file()]
         self.assertTrue(any(path.name == "service.log" for path in files) and any(path.name == ABOUT for path in files))
         self.assertEqual([path for path in files if b"SECRET" in path.read_bytes()], [])

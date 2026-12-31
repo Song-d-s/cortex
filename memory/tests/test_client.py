@@ -75,7 +75,7 @@ class JoinTest(ServerCase):
     def join(self, port, instance="x", *, locked=True, api=API_VERSION):
         self.record.write_text(json.dumps({"pid": os.getpid(), "port": port, "token": "t", "instance": instance,
                                            "api": api}))
-        with mock.patch.object(client_module, "PING_TIMEOUT", 0.3):
+        with mock.patch.object(client_module, "PING_TIMEOUT", 4 if os.name == "nt" else 0.3):   # Windows refuses in 2 s
             return client_module._join(self.settings, locked=locked)
 
     def test_a_service_slow_to_answer_keeps_its_record(self):
@@ -112,11 +112,12 @@ class JoinTest(ServerCase):
         alone = support.repository(base / "alone", {"docs/a.md": "# A"})
         (workspace / "cortex.toml").write_text('theme = "none"\n', encoding="utf-8")
         ours = [str(support.ROOT / "memory"), str(support.ROOT / "core")]
+        relative = os.path.relpath if support.ROOT.drive == base.drive else str      # none leads to another drive
         self.addCleanup(os.chdir, os.getcwd())
         for cwd, given in ((workspace, "."), (nested, ".."), (nested, str(workspace / "src")), (nested, str(nested)),
                            (plain, ".."), (plain, str(plain)), (alone / "docs", str(alone / "src"))):
             os.chdir(cwd)
-            path = os.pathsep.join([os.path.relpath(ours[0]), ours[1], given, str(deps)])
+            path = os.pathsep.join([relative(ours[0]), ours[1], given, str(deps)])
             with self.subTest(cwd=cwd.name, given=given), mock.patch.dict(os.environ, PYTHONPATH=path), \
                     mock.patch.object(client_module, "subprocess") as started:
                 client_module._spawn(self.settings)
