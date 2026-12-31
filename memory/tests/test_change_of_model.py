@@ -402,6 +402,32 @@ class ServerTest(ChangeCase):
                                side_effect=lambda *given: time.sleep(1) or built(*given)):
             self.assertEqual(self.found(changed, {"id": "slow"}), ({"slow": {FIRST}}, {}))
 
+    def test_a_model_that_no_source_can_be_answered_with_is_not_waited_for(self):
+        write(self.base, {"models.toml": '[[model]]\nsources = ["rules"]\nembedder = "testing"\nwindow = 32\n'})
+        extra = {"CORTEX_MEMORY_SOURCE_MODELS": str(self.base / "models.toml")}
+        before = self.service(server=True, **extra)
+        self.pushed(before, "rules", RULES)
+        self.pushed(before, "slow", guide(5))
+        path = self.base / "shared/state.json"
+        state = json.loads(path.read_text(encoding="utf-8"))
+        self.store.ensure_collection("cortex_documents__elsewhere", model_id="openai-compatible:elsewhere/m@512", dimension=4, sparse=False)
+        state["cortex_documents__elsewhere"] = state.pop(before.default.collection)
+        write(path.parent, {path.name: json.dumps(state)})
+        changed, arrived = self.service(64, server=True, load_it=False, **extra), threading.Event()
+        self.addCleanup(arrived.set)
+
+        def late(model, settings):
+            if model.window == 64:
+                arrived.wait(20)
+            return built(model, settings)
+        with mock.patch.multiple(engine_module, build_embedder=late, MODEL_WAIT=8.0, REFRESH_WAIT=0.2):
+            began = time.monotonic()
+            models, reading = self.found(changed, {"id": "rules"}, {"id": "slow"}, query="a merge is a release")
+            self.assertLess(time.monotonic() - began, 6)
+            self.assertEqual((list(models), reading["slow"]["answers"]), (["rules"], False))
+            arrived.set()
+            wait_until(lambda: changed.default.state == "ready", step=0.01)
+
     def test_a_source_that_only_an_external_model_holds_is_named(self):
         self.pushed(self.service(server=True), "slow", guide(5))
         state = json.loads((self.base / "shared/state.json").read_text(encoding="utf-8"))

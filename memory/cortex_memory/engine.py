@@ -679,8 +679,8 @@ class Engine:
                 others.add(self._answering(collection, model).start())
             elif held is not None:                              # else never pushed: nothing waits for it
                 (alone if collection else unread).add(model)
-        if not others:
-            alone |= unread
+        if not others and not alone:                            # nothing answers: it is worth the wait
+            alone = unread
         for model in others:                                    # started with the wanted ones: they load side by side
             model.wait(began + MODEL_WAIT - time.monotonic())
         for model in {model for *_, model in sources}:
