@@ -324,9 +324,13 @@ class Engine:
                 self.models[wanted] = Model(wanted, self._load)
             return self.models[wanted]
 
-    def _given(self, raw: Any) -> Optional[ModelSettings]:
-        """The model that a call names; none for 1.11's clients, which get the service's."""
+    def _given(self, raw: Any, *, sends: bool = False) -> Optional[ModelSettings]:
+        """The model that a call names; none for 1.11's clients, which get the service's — unless it is an
+        external one and the call ``sends`` it text: that provider is the choice of who started the service."""
         if raw is None:
+            if sends and not self.server and self.default.wanted.url:
+                raise Refused("this call names no model, and the service's is an external one, which it did not choose: "
+                              "update cortex-memory where the call comes from; an IDE left open is to be restarted")
             return None
         if self.server:
             raise Refused("a server chooses the model of each source: a call names none")
@@ -610,7 +614,7 @@ class Engine:
             raise Refused(f"`class` is cascade, docs or both, not {unknown[0]!r}")
         if not sources:
             raise Refused("a search names the sources to search in")
-        began, given = time.monotonic(), self._given(model)
+        began, given = time.monotonic(), self._given(model, sends=True)
         wired = [(*row, self._wanted(row[0], given)) for row in map(wire_source, sources)]
         self._await(wired, began)
         deadline = max(began + REFRESH_WAIT, time.monotonic() + REFRESH_LEAST)
@@ -780,7 +784,7 @@ class Engine:
             raise Refused("a server takes pushes of commits, not checkouts: `cortex-memory index` with "
                           "CORTEX_MEMORY_URL pushes")
         wire_docs(docs)
-        wanted = self._entry(self._given(model) or self.default.wanted)
+        wanted = self._entry(self._given(model, sends=True) or self.default.wanted)
         resolved = [wire_source(raw) for raw in sources]
         for source, _, _ in resolved:
             if not source.root or not Path(source.root).is_dir():

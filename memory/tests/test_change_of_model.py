@@ -7,6 +7,7 @@ import json
 import threading
 import time
 import unittest
+from dataclasses import asdict
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from unittest import mock
 
@@ -66,9 +67,14 @@ class ChangeCase(EngineCase):
         embedder.window, embedder.model_id = window, f"test:hashed-trigrams-64-w{window}"
         return embedder
 
+    @staticmethod
+    def own(engine):
+        """What a command names of an external model: a call that names none does not reach one."""
+        return asdict(engine.default.wanted) if engine.default.wanted.url else None
+
     def found(self, engine, *sources, query="GATED guide of part 3", limit=50):
         """Each source's models, among the hits; and what is being read, by id."""
-        answer = engine.search(query, sources, limit=limit)
+        answer = engine.search(query, sources, limit=limit, model=self.own(engine))
         models = {}
         for hit in answer["hits"]:
             models.setdefault(hit["source"], set()).add(hit["model"])
@@ -278,7 +284,7 @@ class ExternalTest(ChangeCase):
     def test_no_external_model_is_asked_in_place_of_another(self):
         slow = self.source("slow", guide(5))
         before = self.service(**self.external)
-        self.index(slow, engine=before)
+        self.index(slow, engine=before, model=self.own(before))
         self.assertEqual(list(self.found(before, slow)[0]), ["slow"])
         self.assertTrue(self.endpoint.received, "the endpoint is the one asked")
         self.endpoint.received.clear()
@@ -293,8 +299,20 @@ class ExternalTest(ChangeCase):
         self.index(slow, engine=self.service())
         changed = self.service(**self.external)
         with mock.patch.object(engine_module, "REFRESH_WAIT", 5.0):
-            self.index(slow, engine=changed)
+            self.index(slow, engine=changed, model=self.own(changed))
             self.assertEqual(self.found(changed, slow)[0], {"slow": {changed.default.id}})
+
+    def test_a_call_that_names_no_model_reaches_no_external_one(self):
+        slow = self.source("slow", guide(5))
+        engine = self.service(**self.external)
+        self.endpoint.received.clear()                         # its own load asks for the dimension
+        for ask in (lambda: engine.search("a question", [slow]), lambda: engine.index_local(str(self.base), [slow])):
+            with self.assertRaisesRegex(engine_module.Refused, "names no model.*restarted"):
+                ask()
+        self.assertEqual(engine.status([slow])["model"], engine.default.id, "a status sends nothing")
+        self.assertEqual((self.endpoint.received, engine.working), ([], False))
+        self.assertEqual(engine.search("a question", [slow], model={"embedder": "testing", "window": 64})["hits"][0]["model"], SECOND)
+        self.assertEqual(self.endpoint.received, [])
 
     def test_a_model_s_id_is_known_before_it_loads(self):
         for given in (self.external, {**self.external, "CORTEX_MEMORY_EMBEDDER_DOCUMENT_PREFIX": "passage: "},
