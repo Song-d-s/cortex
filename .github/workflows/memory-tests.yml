@@ -66,6 +66,7 @@ jobs:
             memory/cortex_memory/settings.py
             memory/cortex_memory/embedders.py
             memory/cortex_memory/engine.py
+            memory/cortex_memory/worker.py
             .github/workflows/memory-publish.yml
 
   test:

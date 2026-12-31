@@ -41,7 +41,7 @@ def _parser() -> argparse.ArgumentParser:
     index = sub.add_parser("index", help="index the sources of the project at the working directory")
     index.add_argument("--rebuild", action="store_true", help="drop the sources' points first, and index them again")
     index.add_argument("--drop-stale", action="store_true",
-                       help="remove what no checkout of this machine still reads, and other models' collections")
+                       help="remove what no checkout of this machine still reads, and the collections that read no source last")
     index.add_argument("--drop-source", metavar="ID", help="remove a source's points (on a server, with the index token)")
     index.add_argument("--docs", action="append", help="a docs root, for a local index; repeatable")
     index.add_argument("--source", dest="sources", action="append", help="a checkout added to the project's sources")
